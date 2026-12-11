@@ -11,12 +11,14 @@ import { isBallInCourt } from "@shared/ballInCourt";
 import { certifications, deliveries, equipmentRentals, projects, tasks, users, wfApps, wfItems, wfStates } from "../../drizzle/schema";
 import { protectedProcedure, router } from "../_core/trpc";
 import { db } from "../db";
+import { hasPriv } from "../security/guard";
 import { orgToday } from "../services/calendars";
 import { itemLabel } from "../services/wf";
+import { billingSnapshot } from "./billing";
 
 /** The PM's daily landing page: what is slipping, arriving, owed and about to lapse across active jobs. */
 export const todayRouter = router({
-  summary: protectedProcedure.query(async () => {
+  summary: protectedProcedure.query(async ({ ctx }) => {
     const d = await db();
     const today = await orgToday();
     const active = await d.select({ id: projects.id, code: projects.code, name: projects.name }).from(projects).where(eq(projects.state, "active"));
@@ -51,8 +53,18 @@ export const todayRouter = router({
     const horizon = addCalendarDays(today, GATE_LOOKAHEAD_DAYS);
     const candidates = seqs.filter(s => !s.isSummary && s.status === "not_started" && s.startDate != null && s.startDate <= horizon);
     const gates = await gateStatusFor(candidates.map(s => s.id));
+    // Billing reminders are financial: shown only for jobs whose financials this user can see.
+    const finIds: number[] = [];
+    for (const id of ids) if (await hasPriv(ctx, "project.financials", id)) finIds.push(id);
+    const billing = await Promise.all(
+      finIds.map(async id => {
+        const b = await billingSnapshot(id);
+        return { projectId: id, billingDay: b.project.billingDay, hasSov: b.hasSov, termsDays: b.project.paymentTermsDays, apps: b.apps };
+      })
+    );
     const summary = todaySummary({
       today,
+      billing,
       certs,
       rentals,
       sequences: seqs,

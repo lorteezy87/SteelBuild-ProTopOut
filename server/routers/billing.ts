@@ -79,6 +79,20 @@ export async function payAppView(id: number) {
   };
 }
 
+/** Per job: each pay app with its G702 figures, and the latest issued app's totals (for Today and Financials). */
+export async function billingSnapshot(projectId: number) {
+  const p = await getProjectOr404(projectId);
+  const [sov, { apps, prior }] = await Promise.all([sovFor(projectId), appsFor(projectId)]);
+  const rows = apps.map(a => {
+    const me = prior.find(x => x.id === a.id)!;
+    const sheet = continuationSheet(sov, me, prior);
+    const s = payAppSummary({ contractValue: p.contractValue, sov, sheet, retainagePct: a.retainagePct, previousCertificates: previousCertificatesFor(sov, prior, a.number) });
+    return { id: a.id, number: a.number, status: a.status, periodTo: a.periodTo, submittedOn: a.submittedOn, paidAmount: a.paidAmount, currentPaymentDue: s.currentPaymentDue, summary: s };
+  });
+  const latestIssued = rows.filter(r => isIssued(r.status)).sort((a, b) => b.number - a.number)[0] ?? null;
+  return { project: p, hasSov: sov.length > 0, apps: rows, latestIssued };
+}
+
 /** Approved (or billed) change orders on the job with their approved amount. */
 export async function approvedChangeOrders(projectId: number) {
   const d = await db();
