@@ -1,5 +1,5 @@
 import { Link } from "wouter";
-import { AlertTriangle, BadgeCheck, ClipboardList, CloudLightning, PhoneCall, Hourglass, ShieldAlert, Truck } from "lucide-react";
+import { AlertTriangle, BadgeCheck, Banknote, Receipt, ClipboardList, CloudLightning, PhoneCall, Hourglass, ShieldAlert, Truck } from "lucide-react";
 import type { ReactNode } from "react";
 import { ErrorState, Kpi, Loading, PageHeader, Panel } from "@/components/brand/Layout";
 import { fmtDate } from "@/lib/format";
@@ -142,6 +142,24 @@ export default function Today() {
             href={r => `/jobs/${r.projectId}/rentals`}
             dateLabel={r => (r.status === "overdue" ? "Overdue — still on rent" : r.status === "call_off_now" ? "Call off today" : "Call off by")}
             empty="No rentals due to be called off in the next few days."
+          />
+          <TodayPanel
+            title="Pay apps due"
+            icon={<Receipt className="size-4 text-[var(--tp-amber)]" />}
+            rows={d.payAppsDue}
+            jobLabel={jobLabel}
+            href={r => `/jobs/${r.projectId}/billing`}
+            dateLabel="Billing day"
+            empty="No pay app due in the next 5 days. Set a billing day on a job to get a reminder."
+          />
+          <TodayPanel
+            title="Payments overdue"
+            icon={<Banknote className="size-4 text-[var(--tp-red)]" />}
+            rows={d.paymentsOverdue}
+            jobLabel={jobLabel}
+            href={r => `/jobs/${r.projectId}/billing`}
+            dateLabel="Payment was due"
+            empty="No submitted pay app is past its payment terms."
           />
           <TodayPanel
             title="Weather risk — next 3 days"

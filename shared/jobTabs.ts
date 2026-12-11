@@ -34,6 +34,7 @@ export const JOB_TAB_DEFS: readonly JobTabDef[] = [
   { key: "rentals", label: "Rentals" },
   { key: "photos", label: "Photos" },
   { key: "financials", label: "Financials", fin: true },
+  { key: "billing", label: "Billing", fin: true },
   { key: "documents", label: "Documents" },
   { key: "baselines", label: "Baselines" },
   { key: "activity", label: "Activity" },
