@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  carriedStoredMaterials,
   continuationSheet,
   fillFromProgress,
   payAppDue,
@@ -184,5 +185,19 @@ describe("pay app workflow guards", () => {
     expect(sovChangeBlocker({ id: 2, itemNo: "2", scheduledValue: 20000 }, billed)).toBe("Item 2 is already billed 25,000.00 — its value can't go below that");
     expect(sovChangeBlocker({ id: 2, itemNo: "2", scheduledValue: null }, billed)).toBe("Item 2 is already billed 25,000.00 — it can't be removed");
     expect(sovChangeBlocker({ id: 1, itemNo: "1", scheduledValue: null }, billed)).toBeNull();
+  });
+});
+
+describe("a new pay app starts with materials still stored", () => {
+  const prior: PriorApp[] = [
+    { id: 1, number: 1, status: "paid", retainagePct: 10, lines: [{ sovLineId: 1, workThisPeriod: 100, storedMaterials: 50 }, { sovLineId: 2, workThisPeriod: 10, storedMaterials: 0 }] },
+    { id: 2, number: 2, status: "submitted", retainagePct: 10, lines: [{ sovLineId: 1, workThisPeriod: 0, storedMaterials: 20 }, { sovLineId: 3, workThisPeriod: 0, storedMaterials: 7 }] },
+    { id: 3, number: 3, status: "draft", retainagePct: 10, lines: [{ sovLineId: 1, workThisPeriod: 0, storedMaterials: 999 }] },
+  ];
+  it("copies the stored balance of the latest issued app below it, with no work this period", () => {
+    expect(carriedStoredMaterials(prior, 4)).toEqual([{ sovLineId: 1, workThisPeriod: 0, storedMaterials: 20 }, { sovLineId: 3, workThisPeriod: 0, storedMaterials: 7 }]);
+  });
+  it("is empty for the first app", () => {
+    expect(carriedStoredMaterials(prior, 1)).toEqual([]);
   });
 });

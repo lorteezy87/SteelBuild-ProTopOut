@@ -3,7 +3,7 @@ import type { PersistedClient, Persister } from "@tanstack/react-query-persist-c
 import { cacheDel, cacheGet, cacheSet } from "./idbStore";
 
 /** tRPC procedures whose last answer is kept on the device. Money screens stay online-only. */
-const KEEP = new Set(["auth.me", "ref.all", "projects.get", "projects.list", "tasks.list", "daily.list", "daily.get", "daily.production", "photos.list", "collab.documents", "weather.day", "today.summary"]);
+const KEEP = new Set(["auth.me", "ref.all", "projects.get", "projects.locate", "jobTabs.list", "projects.list", "tasks.list", "daily.list", "daily.get", "daily.production", "photos.list", "collab.documents", "weather.day", "today.summary"]);
 
 export function shouldPersistQuery(queryKey: readonly unknown[], status: string): boolean {
   if (status !== "success") return false;

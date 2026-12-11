@@ -34,6 +34,24 @@ Design: `docs/superpowers/specs/2026-11-20-topout-design.md`
   - The GC weekly report lists the week's weather days.
   - Today warns of forecast days over your limits in the next three days.
 
+## Billing and cost forecast (Phase 5)
+- **Schedule of values.** Job → **Billing** (shown only to users with financial access). Enter the bid's line items; link each to its erection sequence. The base lines must total the original contract. **Add approved COs** adds each approved change order as its own line.
+- **Pay apps.** One per month, numbered in order, one draft at a time. The continuation sheet has these columns: scheduled value, from previous, this period, materials stored, completed & stored, %, balance and retainage. The summary has lines 1–9.
+  - **Fill from progress** bills each sequence-linked line up to its erected percent, at the job's progress stage. It skips lines you already typed. If progress is unknown, or is lower than what's already billed, the line is left alone and a note says why.
+  - Materials still stored carry into the next app.
+  - Retainage starts at the job's rate. You can change it on a draft; lowering it releases retainage.
+  - **Submit** is refused if any line is billed past 100 % or below zero, or if the base schedule doesn't match the contract.
+  - Only the latest app can be reopened, and not once it's paid.
+  - **Print / PDF** gives the application summary and continuation sheet (landscape).
+- **Receivables.** Record payments against each app. An app is overdue once it is past the job's payment terms (default 30 days) after submission.
+- **Financials.** Once an app is submitted, billed to date and retainage come from the latest pay app. The page also shows:
+  - over/under billing (billed − earned);
+  - certified, received, outstanding and overdue amounts;
+  - man-hours per ton against the bid's estimate (enter **Estimated man-hours** on the job);
+  - cost per erected ton;
+  - estimate at completion by productivity (actual cost + remaining tons × cost per erected ton).
+- **Today.** "Pay app due" appears from 5 days before the job's billing day (set on the job, 1–28) until that month's app is submitted. "Payment overdue" lists apps that are past terms and not fully paid.
+
 ## Commands
 - `pnpm dev` — development server (honors `PORT`, default 3000)
 - `pnpm test` — unit tests
@@ -51,4 +69,4 @@ Design: `docs/superpowers/specs/2026-11-20-topout-design.md`
 | `NWS_BASE_URL` | no | local testing only: a stand-in weather service instead of api.weather.gov (e.g. `node scripts/fake-nws.cjs 9200`) |
 
 ## End-to-end checks
-On a fresh database, run `node scripts/fake-r2.cjs 9100` and `node scripts/fake-nws.cjs 9200`. Build with `pnpm build`, then start the server with `R2_ENDPOINT=http://127.0.0.1:9100 NWS_BASE_URL=http://127.0.0.1:9200`. Run `scripts/e2e-phase1.cjs`, `scripts/e2e-posting.cjs`, `scripts/e2e-phase2.cjs`, `scripts/e2e-phase3.cjs` and `scripts/e2e-phase4.cjs` in that order. Phase 4 checks offline use in a real browser, so it needs the production build (the service worker only runs there).
+On a fresh database, run `node scripts/fake-r2.cjs 9100` and `node scripts/fake-nws.cjs 9200`. Build with `pnpm build`, then start the server with `R2_ENDPOINT=http://127.0.0.1:9100 NWS_BASE_URL=http://127.0.0.1:9200`. Run `scripts/e2e-phase1.cjs`, `scripts/e2e-posting.cjs`, `scripts/e2e-phase2.cjs`, `scripts/e2e-phase3.cjs`, `scripts/e2e-phase4.cjs` and `scripts/e2e-phase5.cjs` in that order. Phase 4 checks offline use in a real browser, so it needs the production build (the service worker only runs there).

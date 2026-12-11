@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, max } from "drizzle-orm";
 import { z } from "zod";
 import {
   billedToDateByLine,
+  carriedStoredMaterials,
   continuationSheet,
   createBlocker,
   editBlocker,
@@ -226,7 +227,7 @@ export const billingRouter = router({
   create: protectedProcedure.input(z.object({ projectId: zId, periodTo: zDay })).mutation(async ({ ctx, input }) => {
     await requireJobModule(ctx, input.projectId, FIN);
     const p = await getProjectOr404(input.projectId);
-    const [sov, { apps }] = await Promise.all([sovFor(p.id), appsFor(p.id)]);
+    const [sov, { apps, prior }] = await Promise.all([sovFor(p.id), appsFor(p.id)]);
     if (!sov.length) bad("Set up the schedule of values first");
     guard(createBlocker(apps));
     const last = apps[apps.length - 1];
@@ -234,7 +235,10 @@ export const billingRouter = router({
     const d = await db();
     const [{ n }] = await d.select({ n: max(payApps.number) }).from(payApps).where(eq(payApps.projectId, p.id));
     try {
-      const [{ id }] = await d.insert(payApps).values({ projectId: p.id, number: (n ?? 0) + 1, periodTo: input.periodTo, retainagePct: p.retainagePct, createdBy: ctx.user.id }).$returningId();
+      const number = (n ?? 0) + 1;
+      const [{ id }] = await d.insert(payApps).values({ projectId: p.id, number, periodTo: input.periodTo, retainagePct: p.retainagePct, createdBy: ctx.user.id }).$returningId();
+      const carried = carriedStoredMaterials(prior, number);
+      if (carried.length) await writeLines(id, carried);
       return { id };
     } catch (e) {
       if (/Duplicate entry/.test((e as Error)?.message ?? "") || (e as { cause?: { code?: string } })?.cause?.code === "ER_DUP_ENTRY") bad("Another pay app was just started on this job — refresh");

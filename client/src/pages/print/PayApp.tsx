@@ -4,7 +4,7 @@ import { trpc } from "@/lib/trpc";
 import { PrintShell } from "./PrintShell";
 
 const money = (n: number) => fmtMoney(n, { cents: true });
-const pct = (n: number | null) => (n == null ? "—" : `${n.toFixed(1)} %`);
+const pct = (n: number | null) => (n == null ? "—" : `${n.toFixed(1)}\u00a0%`);
 
 /** Printable pay application: summary (G702 layout) and continuation sheet (G703 layout). */
 export default function PayAppPrint({ params }: { params: { id: string } }) {

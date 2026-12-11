@@ -51,6 +51,13 @@ function previousWork(prior: PriorApp[], number: number): Map<number, number> {
   return out;
 }
 
+/** Lines a new app starts with: materials still stored on the latest issued app below `number` (a balance carries until installed). */
+export function carriedStoredMaterials(prior: PriorApp[], number: number): AppLineIn[] {
+  const last = prior.filter(a => a.number < number && isIssued(a.status)).sort((a, b) => b.number - a.number)[0];
+  if (!last) return [];
+  return last.lines.filter(l => l.storedMaterials !== 0).map(l => ({ sovLineId: l.sovLineId, workThisPeriod: 0, storedMaterials: l.storedMaterials }));
+}
+
 /** G703 continuation sheet for one app. */
 export function continuationSheet(sov: SovLine[], app: { number: number; retainagePct: number; lines: AppLineIn[] }, prior: PriorApp[]): Sheet {
   const prev = previousWork(prior, app.number);
