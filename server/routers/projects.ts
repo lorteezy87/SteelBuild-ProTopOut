@@ -76,12 +76,15 @@ const projectFields = z.object({
   latitude: z.number().min(-90).max(90).nullable().optional(),
   longitude: z.number().min(-180).max(180).nullable().optional(),
   weatherDaysAllowed: z.number().int().min(0).max(3650).nullable().optional(),
+  estimatedManHours: z.number().min(0).max(1e8).nullable().optional(),
+  billingDay: z.number().int().min(1).max(28).nullable().optional(),
+  paymentTermsDays: z.number().int().min(0).max(365).optional(),
   progressMethod: enumOf(PROGRESS_METHODS).optional(),
   progressStage: z.enum(STAGE_KEYS as [Stage, ...Stage[]]).optional(),
   customFields: z.record(z.string(), z.unknown()).optional(),
 });
 
-const FINANCIAL_KEYS = ["contractValue", "budget", "retainagePct"] as const;
+const FINANCIAL_KEYS = ["contractValue", "budget", "retainagePct", "estimatedManHours", "billingDay", "paymentTermsDays"] as const;
 
 type ProjectRow = typeof projects.$inferSelect;
 
@@ -97,6 +100,9 @@ export function maskProject<T extends Partial<ProjectRow>>(p: T, canFin: boolean
     earnedValue: null,
     costHealth: null,
     retainagePct: null,
+    estimatedManHours: null,
+    billingDay: null,
+    paymentTermsDays: null,
   } as T;
 }
 

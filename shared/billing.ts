@@ -234,3 +234,41 @@ export function payAppDue(x: { today: string; billingDay: number | null; hasSov:
   }
   return null;
 }
+
+/* Workflow guards: each returns the reason an action is refused, or null when it's allowed. */
+
+/** One draft at a time, numbered in order. */
+export function createBlocker(apps: { number: number; status: string }[]): string | null {
+  const draft = apps.find(a => a.status === "draft");
+  return draft ? `${payAppLabel(draft.number)} is still a draft — submit or delete it first` : null;
+}
+
+export function editBlocker(status: string): string | null {
+  return status === "draft" ? null : `Pay App is ${status} — reopen it to make changes`;
+}
+
+/** Only the latest app, only while unpaid. */
+export function reopenBlocker(app: { number: number; status: string }, apps: { number: number }[]): string | null {
+  if (app.status === "draft") return `${payAppLabel(app.number)} is already a draft`;
+  if (app.status === "paid") return "A paid pay app can't be reopened";
+  const later = apps.filter(a => a.number > app.number).sort((a, b) => a.number - b.number)[0];
+  return later ? `Only the latest pay app can be reopened (${payAppLabel(later.number)} follows this one)` : null;
+}
+
+/** Completed and stored on the latest issued app, per SOV line (work on every issued app + that app's stored materials). */
+export function billedToDateByLine(apps: PriorApp[]): Map<number, number> {
+  const out = new Map<number, number>();
+  const issued = apps.filter(a => isIssued(a.status));
+  for (const a of issued) for (const l of a.lines) out.set(l.sovLineId, round2((out.get(l.sovLineId) ?? 0) + l.workThisPeriod));
+  const latest = issued.sort((a, b) => b.number - a.number)[0];
+  if (latest) for (const l of latest.lines) if (l.storedMaterials) out.set(l.sovLineId, round2((out.get(l.sovLineId) ?? 0) + l.storedMaterials));
+  return out;
+}
+
+/** A line's value can't go below what's billed on it; a billed line can't be removed (scheduledValue null = remove). */
+export function sovChangeBlocker(line: { id: number; itemNo: string; scheduledValue: number | null }, billed: Map<number, number>): string | null {
+  const b = billed.get(line.id) ?? 0;
+  if (!(b > 0)) return null;
+  if (line.scheduledValue == null) return `Item ${line.itemNo} is already billed ${money(b)} — it can't be removed`;
+  return line.scheduledValue + 0.005 < b ? `Item ${line.itemNo} is already billed ${money(b)} — its value can't go below that` : null;
+}

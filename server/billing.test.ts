@@ -156,3 +156,33 @@ describe("pay app due", () => {
     expect(payAppDue({ today: "2026-12-29", billingDay: 2, hasSov: true, submittedPeriods: ["2026-12-02"] })).toEqual({ dueOn: "2027-01-02" });
   });
 });
+
+import { billedToDateByLine, createBlocker, editBlocker, reopenBlocker, sovChangeBlocker } from "@shared/billing";
+
+describe("pay app workflow guards", () => {
+  const apps = [app(1, "paid", [[2, 20000]]), app(2, "submitted", [[2, 5000]])];
+  it("a new app needs every earlier one issued (one draft at a time)", () => {
+    expect(createBlocker(apps)).toBeNull();
+    expect(createBlocker([...apps, app(3, "draft", [])])).toBe("Pay App #3 is still a draft — submit or delete it first");
+  });
+  it("only a draft can be edited", () => {
+    expect(editBlocker("draft")).toBeNull();
+    expect(editBlocker("submitted")).toBe("Pay App is submitted — reopen it to make changes");
+  });
+  it("only the latest app can be reopened, and not once it's paid", () => {
+    expect(reopenBlocker(apps[1], apps)).toBeNull();
+    expect(reopenBlocker({ ...apps[0], status: "approved" }, apps)).toBe("Only the latest pay app can be reopened (Pay App #2 follows this one)");
+    expect(reopenBlocker({ ...apps[1], status: "paid" }, apps)).toBe("A paid pay app can't be reopened");
+    expect(reopenBlocker({ ...apps[1], status: "draft" }, apps)).toBe("Pay App #2 is already a draft");
+  });
+  it("billed to date per line counts issued apps only", () => {
+    expect(billedToDateByLine([...apps, app(3, "draft", [[2, 99999]])]).get(2)).toBe(25000);
+  });
+  it("a schedule-of-values line can't drop below what's billed, and a billed line can't be removed", () => {
+    const billed = new Map([[2, 25000]]);
+    expect(sovChangeBlocker({ id: 2, itemNo: "2", scheduledValue: 30000 }, billed)).toBeNull();
+    expect(sovChangeBlocker({ id: 2, itemNo: "2", scheduledValue: 20000 }, billed)).toBe("Item 2 is already billed 25,000.00 — its value can't go below that");
+    expect(sovChangeBlocker({ id: 2, itemNo: "2", scheduledValue: null }, billed)).toBe("Item 2 is already billed 25,000.00 — it can't be removed");
+    expect(sovChangeBlocker({ id: 1, itemNo: "1", scheduledValue: null }, billed)).toBeNull();
+  });
+});
