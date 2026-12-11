@@ -90,3 +90,28 @@ describe("Today: not ready to erect", () => {
     expect(r.sequencesNotReady[0].date).toBe("2026-11-18");
   });
 });
+
+describe("todaySummary — billing", () => {
+  const base = { today: "2026-12-21", sequences: [], deliveries: [], logs: [] };
+  const job = (o: Partial<{ projectId: number; billingDay: number | null; hasSov: boolean; termsDays: number; apps: { id: number; number: number; status: string; periodTo: string; submittedOn: string | null; currentPaymentDue: number; paidAmount: number }[] }>) => ({
+    projectId: 9,
+    billingDay: 25,
+    hasSov: true,
+    termsDays: 30,
+    apps: [],
+    ...o,
+  });
+  it("lists a pay app due inside the window, and clears it once that month's app is submitted", () => {
+    expect(todaySummary({ ...base, billing: [job({})] }).payAppsDue).toEqual([{ id: 9, projectId: 9, label: "Pay app due", date: "2026-12-25" }]);
+    const done = job({ apps: [{ id: 4, number: 3, status: "submitted", periodTo: "2026-12-25", submittedOn: "2026-12-20", currentPaymentDue: 100, paidAmount: 0 }] });
+    expect(todaySummary({ ...base, billing: [done] }).payAppsDue).toEqual([]);
+  });
+  it("a draft for the month doesn't clear the reminder", () => {
+    const draft = job({ apps: [{ id: 4, number: 3, status: "draft", periodTo: "2026-12-25", submittedOn: null, currentPaymentDue: 100, paidAmount: 0 }] });
+    expect(todaySummary({ ...base, billing: [draft] }).payAppsDue).toHaveLength(1);
+  });
+  it("lists unpaid pay apps past the job's payment terms", () => {
+    const owed = job({ billingDay: null, apps: [{ id: 4, number: 2, status: "approved", periodTo: "2026-10-25", submittedOn: "2026-10-26", currentPaymentDue: 25200, paidAmount: 10000 }] });
+    expect(todaySummary({ ...base, billing: [owed] }).paymentsOverdue).toEqual([{ id: 4, projectId: 9, label: "Pay App #2 · 15,200.00 unpaid", date: "2026-11-25" }]);
+  });
+});

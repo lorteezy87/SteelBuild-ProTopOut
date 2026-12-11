@@ -45,6 +45,9 @@ type Draft = {
   totalTons: number;
   totalPieces: number;
   retainagePct: number;
+  estimatedManHours: number | null;
+  billingDay: number | null;
+  paymentTermsDays: number;
   noticeHours: number;
   siteAddress: string;
   latitude: number | null;
@@ -72,6 +75,9 @@ function initial(data?: JobData): Draft {
     totalTons: p?.totalTons ?? 0,
     totalPieces: p?.totalPieces ?? 0,
     retainagePct: p?.retainagePct ?? 10,
+    estimatedManHours: p?.estimatedManHours ?? null,
+    billingDay: p?.billingDay ?? null,
+    paymentTermsDays: p?.paymentTermsDays ?? 30,
     noticeHours: p?.noticeHours ?? 72,
     siteAddress: p?.siteAddress ?? "",
     latitude: p?.latitude ?? null,
@@ -135,7 +141,7 @@ export function JobFormDrawer({
       return toast.error("Latitude runs −90 to 90 and longitude −180 to 180.");
     setSaving(true);
     try {
-      const { contractValue, budget, retainagePct, ...ordinary } = draft;
+      const { contractValue, budget, retainagePct, estimatedManHours, billingDay, paymentTermsDays, ...ordinary } = draft;
       const fields = {
         ...ordinary,
         name: draft.name.trim(),
@@ -143,7 +149,7 @@ export function JobFormDrawer({
         description: draft.description || null,
         siteAddress: draft.siteAddress || null,
         customFields,
-        ...(canFinancials ? { contractValue, budget, retainagePct } : {}),
+        ...(canFinancials ? { contractValue, budget, retainagePct, estimatedManHours, billingDay, paymentTermsDays } : {}),
       };
       const links = (
         Object.keys(PROJECT_COMPANY_ROLES) as CompanyRole[]
@@ -300,6 +306,15 @@ export function JobFormDrawer({
                   value={draft.retainagePct}
                   onChange={v => set("retainagePct", v ?? 0)}
                 />
+              </Field>
+              <Field label="Estimated man-hours (bid)">
+                <NumberInput min={0} value={draft.estimatedManHours} onChange={v => set("estimatedManHours", v)} placeholder="Not stated" />
+              </Field>
+              <Field label="Pay app billing day (1–28)">
+                <NumberInput min={1} step={1} value={draft.billingDay} onChange={v => set("billingDay", v == null ? null : Math.min(28, Math.max(1, Math.round(v))))} placeholder="No reminder" />
+              </Field>
+              <Field label="Payment terms (days)">
+                <NumberInput min={0} step={1} value={draft.paymentTermsDays} onChange={v => set("paymentTermsDays", v == null ? 30 : Math.max(0, Math.round(v)))} />
               </Field>
             </>
           )}

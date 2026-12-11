@@ -35,6 +35,7 @@ import { wfRouter } from "./routers/wf";
 import { prefsRouter } from "./routers/prefs";
 import { shellRouter } from "./routers/shell";
 import { jobTabsRouter } from "./routers/jobTabs";
+import { billingRouter } from "./routers/billing";
 
 export const appRouter = router({
   // All API routes live under /api/ so the gateway routes them correctly.
@@ -53,6 +54,7 @@ export const appRouter = router({
   ref: refRouter,
   admin: adminRouter,
   projects: projectsRouter,
+  billing: billingRouter,
   tasks: tasksRouter,
   today: todayRouter,
   baselines: baselinesRouter,
