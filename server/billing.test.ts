@@ -143,22 +143,68 @@ describe("productivity forecast", () => {
 });
 
 describe("pay app due", () => {
-  it("shows from 5 days before the billing day until that month's app is submitted", () => {
-    expect(payAppDue({ today: "2026-12-19", billingDay: 25, hasSov: true, submittedPeriods: [] })).toBeNull();
-    expect(payAppDue({ today: "2026-12-20", billingDay: 25, hasSov: true, submittedPeriods: [] })).toEqual({ dueOn: "2026-12-25" });
-    expect(payAppDue({ today: "2026-12-28", billingDay: 25, hasSov: true, submittedPeriods: ["2026-11-25"] })).toEqual({ dueOn: "2026-12-25" });
-    expect(payAppDue({ today: "2026-12-28", billingDay: 25, hasSov: true, submittedPeriods: ["2026-12-25"] })).toBeNull();
+  const due = (today: string, billingDay: number | null, submittedOn: string[] = [], hasSov = true) => payAppDue({ today, billingDay, hasSov, submittedOn });
+  it("shows from 5 days before the billing day until an app is submitted for it", () => {
+    expect(due("2026-12-19", 25)).toBeNull();
+    expect(due("2026-12-20", 25)).toEqual({ dueOn: "2026-12-25" });
+    expect(due("2026-12-28", 25, ["2026-11-24"])).toEqual({ dueOn: "2026-12-25" });
+    expect(due("2026-12-28", 25, ["2026-12-22"])).toBeNull();
+    expect(due("2026-12-28", 25, ["2026-12-27"])).toBeNull(); // submitted a little late still counts
   });
   it("needs a billing day and a schedule of values", () => {
-    expect(payAppDue({ today: "2026-12-28", billingDay: null, hasSov: true, submittedPeriods: [] })).toBeNull();
-    expect(payAppDue({ today: "2026-12-28", billingDay: 25, hasSov: false, submittedPeriods: [] })).toBeNull();
+    expect(due("2026-12-28", null)).toBeNull();
+    expect(due("2026-12-28", 25, [], false)).toBeNull();
   });
-  it("early in the month the window can belong to next month's billing day", () => {
-    expect(payAppDue({ today: "2026-12-29", billingDay: 2, hasSov: true, submittedPeriods: ["2026-12-02"] })).toEqual({ dueOn: "2027-01-02" });
+  it("billing day 1: an app sent at the end of the month clears the 1st, and the reminder doesn't linger", () => {
+    expect(due("2026-11-26", 1, ["2026-10-29"])).toEqual({ dueOn: "2026-12-01" });
+    expect(due("2026-11-29", 1, ["2026-11-28"])).toBeNull();
+    expect(due("2026-12-15", 1, ["2026-11-28"])).toBeNull();
+    expect(due("2026-12-27", 1, ["2026-11-28"])).toEqual({ dueOn: "2027-01-01" });
+  });
+  it("a missed billing day stays listed into the next month on a job that is billing", () => {
+    expect(due("2027-01-03", 25, ["2026-11-24"])).toEqual({ dueOn: "2026-12-25" });
+    expect(due("2027-01-03", 25, ["2027-01-02"])).toBeNull();
+  });
+  it("a job that has never billed isn't reminded about last month", () => {
+    expect(due("2027-01-03", 25)).toBeNull();
   });
 });
 
-import { billedToDateByLine, createBlocker, editBlocker, reopenBlocker, sovChangeBlocker } from "@shared/billing";
+describe("one retainage figure on both pages, and line 7 = the earlier app's line 6", () => {
+  const sov: SovLine[] = [
+    { id: 1, itemNo: "1", description: "A", scheduledValue: 50000, sequenceTaskId: null, coItemId: null },
+    { id: 2, itemNo: "2", description: "B", scheduledValue: 50000, sequenceTaskId: null, coItemId: null },
+  ];
+  const a1: PriorApp = { id: 1, number: 1, status: "submitted", retainagePct: 10, lines: [{ sovLineId: 1, workThisPeriod: 38306.85, storedMaterials: 0 }, { sovLineId: 2, workThisPeriod: 38306.8, storedMaterials: 0 }] };
+  it("summary line 5 is the continuation sheet's retainage total", () => {
+    const a: PriorApp = { ...a1, lines: [{ sovLineId: 1, workThisPeriod: 10.05, storedMaterials: 0 }, { sovLineId: 2, workThisPeriod: 10.05, storedMaterials: 0 }] };
+    const sheet = continuationSheet(sov, a, [a]);
+    const s = payAppSummary({ contractValue: 100000, sov, sheet, retainagePct: 10, previousCertificates: 0 });
+    expect(s.retainage).toBe(sheet.totals.retainage);
+  });
+  it("previous certificates equal the earlier app's earned less retainage, to the cent", () => {
+    for (const [w1, w2] of [[38306.85, 38306.8], [76613.65, 0], [12345.65, 0.05], [10.05, 10.05], [1.25, 1.25]]) {
+      const a: PriorApp = { ...a1, lines: [{ sovLineId: 1, workThisPeriod: w1, storedMaterials: 0 }, { sovLineId: 2, workThisPeriod: w2, storedMaterials: 0 }] };
+      const s1 = payAppSummary({ contractValue: 100000, sov, sheet: continuationSheet(sov, a, [a]), retainagePct: 10, previousCertificates: 0 });
+      expect(previousCertificatesFor(sov, [a], 2)).toBe(s1.earnedLessRetainage);
+    }
+  });
+});
+
+describe("fill from progress moves erected stored material out of stored", () => {
+  const row = { sovLineId: 1, sequenceTaskId: 7, itemNo: "2", description: "Seq 2", scheduledValue: 100000, fromPrevious: 0, thisPeriod: 0, storedMaterials: 40000, completedAndStored: 40000, pct: 40, balance: 60000, retainage: 4000 };
+  it("work added from progress comes out of the stored balance first, with a note", () => {
+    const r = fillFromProgress([row], new Map([[7, { name: "Seq 2", percent: 40 }]]));
+    expect(r.lines).toEqual([{ sovLineId: 1, workThisPeriod: 40000, storedMaterials: 0 }]);
+    expect(r.notes).toEqual(["Item 2: 40,000.00 moved from stored materials to work this period (now erected)"]);
+  });
+  it("only as much as was added", () => {
+    const r = fillFromProgress([row], new Map([[7, { name: "Seq 2", percent: 25 }]]));
+    expect(r.lines).toEqual([{ sovLineId: 1, workThisPeriod: 25000, storedMaterials: 15000 }]);
+  });
+});
+
+import { billedToDateByLine, createBlocker, editBlocker, linesOnIssuedApps, reopenBlocker, sovChangeBlocker } from "@shared/billing";
 
 describe("pay app workflow guards", () => {
   const apps = [app(1, "paid", [[2, 20000]]), app(2, "submitted", [[2, 5000]])];
@@ -175,6 +221,7 @@ describe("pay app workflow guards", () => {
     expect(reopenBlocker({ ...apps[0], status: "approved" }, apps)).toBe("Only the latest pay app can be reopened (Pay App #2 follows this one)");
     expect(reopenBlocker({ ...apps[1], status: "paid" }, apps)).toBe("A paid pay app can't be reopened");
     expect(reopenBlocker({ ...apps[1], status: "draft" }, apps)).toBe("Pay App #2 is already a draft");
+    expect(reopenBlocker({ ...apps[1], paidAmount: 50000 }, apps)).toBe("Pay App #2 has a payment recorded (50,000.00) — clear the payment before reopening");
   });
   it("billed to date per line counts issued apps only", () => {
     expect(billedToDateByLine([...apps, app(3, "draft", [[2, 99999]])]).get(2)).toBe(25000);
@@ -185,6 +232,13 @@ describe("pay app workflow guards", () => {
     expect(sovChangeBlocker({ id: 2, itemNo: "2", scheduledValue: 20000 }, billed)).toBe("Item 2 is already billed 25,000.00 — its value can't go below that");
     expect(sovChangeBlocker({ id: 2, itemNo: "2", scheduledValue: null }, billed)).toBe("Item 2 is already billed 25,000.00 — it can't be removed");
     expect(sovChangeBlocker({ id: 1, itemNo: "1", scheduledValue: null }, billed)).toBeNull();
+  });
+  it("a line that appears on any issued app can't be removed, even when its net billed is zero", () => {
+    const credited = [app(1, "submitted", [[3, 5000]]), app(2, "submitted", [[3, -5000]])];
+    const billed = billedToDateByLine(credited);
+    const onIssued = linesOnIssuedApps(credited);
+    expect(sovChangeBlocker({ id: 3, itemNo: "3", scheduledValue: null }, billed, onIssued)).toBe("Item 3 is on an issued pay app — it can't be removed");
+    expect(sovChangeBlocker({ id: 4, itemNo: "4", scheduledValue: null }, billed, onIssued)).toBeNull();
   });
 });
 

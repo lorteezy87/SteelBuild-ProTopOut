@@ -92,7 +92,7 @@ export function todaySummary(input: { today: string; sequences: SeqIn[]; deliver
   const payAppsDue: TodayRow[] = [];
   const paymentsOverdue: TodayRow[] = [];
   for (const b of input.billing ?? []) {
-    const due = payAppDue({ today: input.today, billingDay: b.billingDay, hasSov: b.hasSov, submittedPeriods: b.apps.filter(a => isIssued(a.status)).map(a => a.periodTo) });
+    const due = payAppDue({ today: input.today, billingDay: b.billingDay, hasSov: b.hasSov, submittedOn: b.apps.filter(a => isIssued(a.status) && a.submittedOn).map(a => a.submittedOn as string) });
     if (due) payAppsDue.push({ id: b.projectId, projectId: b.projectId, label: "Pay app due", date: due.dueOn });
     for (const o of receivables(b.apps, input.today, b.termsDays).overdue) {
       const a = b.apps.find(x => x.number === o.number)!;

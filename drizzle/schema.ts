@@ -1458,6 +1458,9 @@ export const payApps = mysqlTable(
     paidAmount: double("paidAmount").default(0).notNull(),
     paidOn: day("paidOn"),
     notes: text("notes"),
+    /** Schedule of values and original contract as submitted; an issued app is shown from these, so later SOV/contract edits don't change it. */
+    sovSnapshot: json("sovSnapshot").$type<{ id: number; itemNo: string; description: string; scheduledValue: number; sequenceTaskId: number | null; coItemId: number | null }[]>(),
+    contractSnapshot: double("contractSnapshot"),
     createdBy: int("createdBy"),
     createdAt: createdAt(),
     updatedAt: updatedAt(),

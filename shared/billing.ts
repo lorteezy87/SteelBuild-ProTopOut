@@ -118,7 +118,8 @@ export function payAppSummary(x: { contractValue: number; sov: SovLine[]; sheet:
   const netChangeByCo = round2(x.sov.filter(s => s.coItemId != null).reduce((t, s) => t + s.scheduledValue, 0));
   const contractSumToDate = round2(x.contractValue + netChangeByCo);
   const completedAndStored = x.sheet.totals.completedAndStored;
-  const retainage = round2(completedAndStored * (x.retainagePct / 100));
+  // Line 5 is the continuation sheet's retainage column total, so both pages print one figure.
+  const retainage = x.sheet.totals.retainage;
   const earnedLessRetainage = round2(completedAndStored - retainage);
   const previousCertificates = round2(x.previousCertificates);
   return {
@@ -139,7 +140,7 @@ export function previousCertificatesFor(sov: SovLine[], apps: PriorApp[], number
   const prior = apps.filter(a => a.number < number && isIssued(a.status)).sort((a, b) => b.number - a.number)[0];
   if (!prior) return 0;
   const sheet = continuationSheet(sov, prior, apps);
-  return round2(sheet.totals.completedAndStored * (1 - prior.retainagePct / 100));
+  return round2(sheet.totals.completedAndStored - sheet.totals.retainage);
 }
 
 /** What would make the app go out wrong. Any entry blocks submit. */
@@ -176,7 +177,10 @@ export function fillFromProgress(rows: SheetRow[], sequences: Map<number, { name
       notes.push(`Item ${r.itemNo}: ${seq.name} is ${round2(seq.percent)} % erected (${money(earned)}) but ${money(r.fromPrevious)} is already billed`);
       return keep;
     }
-    return { ...keep, workThisPeriod: add };
+    // Stored material that is now erected leaves the stored balance, so it isn't billed twice.
+    const moved = Math.min(Math.max(r.storedMaterials, 0), add);
+    if (moved > 0) notes.push(`Item ${r.itemNo}: ${money(moved)} moved from stored materials to work this period (now erected)`);
+    return { ...keep, workThisPeriod: add, storedMaterials: round2(r.storedMaterials - moved) };
   });
   return { lines, notes };
 }
@@ -225,18 +229,21 @@ function billingDate(year: number, monthIndex: number, day: number): string {
   return new Date(Date.UTC(year, monthIndex, day)).toISOString().slice(0, 10);
 }
 
+/** An app submitted this many days before a billing day (or any time after it) answers that billing day. */
+const ANSWERS_FROM_DAYS = 14;
+
 /**
- * The pay app the PM should be preparing: this month's (or next month's) billing day once it's within
- * PAY_APP_DUE_LEAD_DAYS, until an issued app has a period ending in that month.
+ * The pay app the PM should be preparing: the earliest billing day not yet answered by a submitted app, from
+ * PAY_APP_DUE_LEAD_DAYS before it. Last month's stays listed if missed, once the job has started billing.
  */
-export function payAppDue(x: { today: string; billingDay: number | null; hasSov: boolean; submittedPeriods: string[] }): { dueOn: string } | null {
+export function payAppDue(x: { today: string; billingDay: number | null; hasSov: boolean; submittedOn: string[] }): { dueOn: string } | null {
   if (x.billingDay == null || !x.hasSov) return null;
   const day = Math.min(BILLING_DAY_MAX, Math.max(1, Math.round(x.billingDay)));
   const t = new Date(`${x.today}T00:00:00Z`);
-  const months = new Set(x.submittedPeriods.map(p => p.slice(0, 7)));
-  for (const offset of [0, 1]) {
+  const answered = (dueOn: string) => x.submittedOn.some(s => s >= plusDays(dueOn, -ANSWERS_FROM_DAYS));
+  for (const offset of x.submittedOn.length ? [-1, 0, 1] : [0, 1]) {
     const dueOn = billingDate(t.getUTCFullYear(), t.getUTCMonth() + offset, day);
-    if (months.has(dueOn.slice(0, 7))) continue;
+    if (answered(dueOn)) continue;
     if (x.today >= plusDays(dueOn, -PAY_APP_DUE_LEAD_DAYS)) return { dueOn };
   }
   return null;
@@ -254,10 +261,11 @@ export function editBlocker(status: string): string | null {
   return status === "draft" ? null : `Pay App is ${status} — reopen it to make changes`;
 }
 
-/** Only the latest app, only while unpaid. */
-export function reopenBlocker(app: { number: number; status: string }, apps: { number: number }[]): string | null {
+/** Only the latest app, only while nothing has been paid on it. */
+export function reopenBlocker(app: { number: number; status: string; paidAmount?: number | null }, apps: { number: number }[]): string | null {
   if (app.status === "draft") return `${payAppLabel(app.number)} is already a draft`;
   if (app.status === "paid") return "A paid pay app can't be reopened";
+  if ((app.paidAmount ?? 0) > 0) return `${payAppLabel(app.number)} has a payment recorded (${money(app.paidAmount ?? 0)}) — clear the payment before reopening`;
   const later = apps.filter(a => a.number > app.number).sort((a, b) => a.number - b.number)[0];
   return later ? `Only the latest pay app can be reopened (${payAppLabel(later.number)} follows this one)` : null;
 }
@@ -272,8 +280,14 @@ export function billedToDateByLine(apps: PriorApp[]): Map<number, number> {
   return out;
 }
 
-/** A line's value can't go below what's billed on it; a billed line can't be removed (scheduledValue null = remove). */
-export function sovChangeBlocker(line: { id: number; itemNo: string; scheduledValue: number | null }, billed: Map<number, number>): string | null {
+/** SOV lines that appear on any issued app (they are part of what the GC holds). */
+export function linesOnIssuedApps(apps: PriorApp[]): Set<number> {
+  return new Set(apps.filter(a => isIssued(a.status)).flatMap(a => a.lines.map(l => l.sovLineId)));
+}
+
+/** A line's value can't go below what's billed on it; a line on an issued app can't be removed (scheduledValue null = remove). */
+export function sovChangeBlocker(line: { id: number; itemNo: string; scheduledValue: number | null }, billed: Map<number, number>, onIssued: Set<number> = new Set()): string | null {
+  if (line.scheduledValue == null && onIssued.has(line.id)) return `Item ${line.itemNo} is on an issued pay app — it can't be removed`;
   const b = billed.get(line.id) ?? 0;
   if (!(b > 0)) return null;
   if (line.scheduledValue == null) return `Item ${line.itemNo} is already billed ${money(b)} — it can't be removed`;

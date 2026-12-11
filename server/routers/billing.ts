@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   billedToDateByLine,
   carriedStoredMaterials,
+  linesOnIssuedApps,
   continuationSheet,
   createBlocker,
   editBlocker,
@@ -68,14 +69,16 @@ export async function payAppView(id: number) {
   const p = await getProjectOr404(a.projectId);
   const [sov, { prior }] = await Promise.all([sovFor(a.projectId), appsFor(a.projectId)]);
   const me = prior.find(x => x.id === a.id)!;
-  const sheet = continuationSheet(sov, me, prior);
-  const summary = payAppSummary({ contractValue: p.contractValue, sov, sheet, retainagePct: a.retainagePct, previousCertificates: previousCertificatesFor(sov, prior, a.number) });
+  const shown = asSubmitted(a, sov, p.contractValue);
+  const sheet = continuationSheet(shown.sov, me, prior);
+  const summary = payAppSummary({ contractValue: shown.contractValue, sov: shown.sov, sheet, retainagePct: a.retainagePct, previousCertificates: previousCertificatesFor(sov, prior, a.number) });
+  const { sovSnapshot: _s, contractSnapshot: _c, ...app } = a;
   return {
-    app: { ...a, label: payAppLabel(a.number) },
-    project: { id: p.id, name: p.name, code: p.code, contractValue: p.contractValue },
+    app: { ...app, label: payAppLabel(a.number) },
+    project: { id: p.id, name: p.name, code: p.code, contractValue: shown.contractValue },
     sheet,
     summary,
-    problems: payAppProblems(sov, sheet, p.contractValue),
+    problems: payAppProblems(shown.sov, sheet, shown.contractValue),
     canReopen: reopenBlocker(a, prior) == null,
   };
 }
@@ -86,8 +89,9 @@ export async function billingSnapshot(projectId: number) {
   const [sov, { apps, prior }] = await Promise.all([sovFor(projectId), appsFor(projectId)]);
   const rows = apps.map(a => {
     const me = prior.find(x => x.id === a.id)!;
-    const sheet = continuationSheet(sov, me, prior);
-    const s = payAppSummary({ contractValue: p.contractValue, sov, sheet, retainagePct: a.retainagePct, previousCertificates: previousCertificatesFor(sov, prior, a.number) });
+    const shown = asSubmitted(a, sov, p.contractValue);
+    const sheet = continuationSheet(shown.sov, me, prior);
+    const s = payAppSummary({ contractValue: shown.contractValue, sov: shown.sov, sheet, retainagePct: a.retainagePct, previousCertificates: previousCertificatesFor(sov, prior, a.number) });
     return { id: a.id, number: a.number, status: a.status, periodTo: a.periodTo, submittedOn: a.submittedOn, paidAmount: a.paidAmount, currentPaymentDue: s.currentPaymentDue, summary: s };
   });
   const latestIssued = rows.filter(r => isIssued(r.status)).sort((a, b) => b.number - a.number)[0] ?? null;
@@ -134,13 +138,29 @@ async function assertSequences(projectId: number, ids: number[]) {
   }
 }
 
-async function writeLines(payAppId: number, lines: { sovLineId: number; workThisPeriod: number; storedMaterials: number }[]) {
+type Tx = Parameters<Parameters<Awaited<ReturnType<typeof db>>["transaction"]>[0]>[0];
+
+async function writeLines(tx: Tx, payAppId: number, lines: { sovLineId: number; workThisPeriod: number; storedMaterials: number }[]) {
+  await tx.delete(payAppLines).where(eq(payAppLines.payAppId, payAppId));
+  const keep = lines.filter(l => l.workThisPeriod !== 0 || l.storedMaterials !== 0);
+  if (keep.length) await tx.insert(payAppLines).values(keep.map(l => ({ payAppId, sovLineId: l.sovLineId, workThisPeriod: round2(l.workThisPeriod), storedMaterials: round2(l.storedMaterials) })));
+}
+
+/** Runs `fn` holding a row lock on the app, after re-checking it is still a draft — so a save can't land on an app another tab just submitted. */
+async function lockedDraft<T>(id: number, fn: (tx: Tx) => Promise<T>): Promise<T> {
   const d = await db();
-  await d.transaction(async tx => {
-    await tx.delete(payAppLines).where(eq(payAppLines.payAppId, payAppId));
-    const keep = lines.filter(l => l.workThisPeriod !== 0 || l.storedMaterials !== 0);
-    if (keep.length) await tx.insert(payAppLines).values(keep.map(l => ({ payAppId, sovLineId: l.sovLineId, workThisPeriod: round2(l.workThisPeriod), storedMaterials: round2(l.storedMaterials) })));
+  return d.transaction(async tx => {
+    const [row] = await tx.select({ status: payApps.status }).from(payApps).where(eq(payApps.id, id)).limit(1).for("update");
+    if (!row) notFound("Pay app");
+    guard(editBlocker(row.status));
+    return fn(tx);
   });
+}
+
+/** An issued app is shown with the schedule of values and contract it was submitted with. */
+function asSubmitted(a: { status: string; sovSnapshot: SovLine[] | null; contractSnapshot: number | null }, sov: SovLine[], contractValue: number) {
+  const frozen = isIssued(a.status) && a.sovSnapshot != null;
+  return { sov: frozen ? (a.sovSnapshot as SovLine[]) : sov, contractValue: frozen && a.contractSnapshot != null ? a.contractSnapshot : contractValue };
 }
 
 /** Billing: schedule of values and monthly pay applications. Financial data — every call needs job financials access. */
@@ -187,7 +207,8 @@ export const billingRouter = router({
     const byId = new Map(current.map(s => [s.id, s]));
     for (const l of input.lines) if (l.id != null && !byId.has(l.id)) bad("Schedule of values line not found on this job");
     const keptIds = new Set(input.lines.map(l => l.id).filter((x): x is number => x != null));
-    for (const s of current) if (!keptIds.has(s.id)) guard(sovChangeBlocker({ id: s.id, itemNo: s.itemNo, scheduledValue: null }, billed));
+    const onIssued = linesOnIssuedApps(prior);
+    for (const s of current) if (!keptIds.has(s.id)) guard(sovChangeBlocker({ id: s.id, itemNo: s.itemNo, scheduledValue: null }, billed, onIssued));
     for (const l of input.lines) if (l.id != null) guard(sovChangeBlocker({ id: l.id, itemNo: l.itemNo, scheduledValue: l.scheduledValue }, billed));
     await assertSequences(input.projectId, Array.from(new Set(input.lines.map(l => l.sequenceTaskId).filter((x): x is number => x != null))));
     const cos = new Set((await approvedChangeOrders(input.projectId)).map(c => c.id));
@@ -236,10 +257,11 @@ export const billingRouter = router({
     const [{ n }] = await d.select({ n: max(payApps.number) }).from(payApps).where(eq(payApps.projectId, p.id));
     try {
       const number = (n ?? 0) + 1;
-      const [{ id }] = await d.insert(payApps).values({ projectId: p.id, number, periodTo: input.periodTo, retainagePct: p.retainagePct, createdBy: ctx.user.id }).$returningId();
-      const carried = carriedStoredMaterials(prior, number);
-      if (carried.length) await writeLines(id, carried);
-      return { id };
+      return await d.transaction(async tx => {
+        const [{ id }] = await tx.insert(payApps).values({ projectId: p.id, number, periodTo: input.periodTo, retainagePct: p.retainagePct, createdBy: ctx.user.id }).$returningId();
+        await writeLines(tx, id, carriedStoredMaterials(prior, number));
+        return { id };
+      });
     } catch (e) {
       if (/Duplicate entry/.test((e as Error)?.message ?? "") || (e as { cause?: { code?: string } })?.cause?.code === "ER_DUP_ENTRY") bad("Another pay app was just started on this job — refresh");
       throw e;
@@ -252,16 +274,16 @@ export const billingRouter = router({
       const a = await appOr404(input.id);
       await requireJobModule(ctx, a.projectId, FIN);
       guard(editBlocker(a.status));
-      if (input.lines) {
-        const sovIds = new Set((await sovFor(a.projectId)).map(s => s.id));
-        for (const l of input.lines) if (!sovIds.has(l.sovLineId)) bad("Pay app line is not on this job's schedule of values");
-        await writeLines(a.id, input.lines);
-      }
-      const set: Partial<typeof payApps.$inferInsert> = {};
-      if (input.periodTo) set.periodTo = input.periodTo;
-      if (input.retainagePct != null) set.retainagePct = input.retainagePct;
-      if (input.notes !== undefined) set.notes = input.notes;
-      if (Object.keys(set).length) await (await db()).update(payApps).set(set).where(and(eq(payApps.id, a.id), eq(payApps.status, "draft")));
+      const sovIds = new Set((await sovFor(a.projectId)).map(s => s.id));
+      for (const l of input.lines ?? []) if (!sovIds.has(l.sovLineId)) bad("Pay app line is not on this job's schedule of values");
+      await lockedDraft(a.id, async tx => {
+        if (input.lines) await writeLines(tx, a.id, input.lines);
+        const set: Partial<typeof payApps.$inferInsert> = {};
+        if (input.periodTo) set.periodTo = input.periodTo;
+        if (input.retainagePct != null) set.retainagePct = input.retainagePct;
+        if (input.notes !== undefined) set.notes = input.notes;
+        if (Object.keys(set).length) await tx.update(payApps).set(set).where(eq(payApps.id, a.id));
+      });
       return payAppView(a.id);
     }),
 
@@ -271,24 +293,31 @@ export const billingRouter = router({
     await requireJobModule(ctx, a.projectId, FIN);
     guard(editBlocker(a.status));
     const p = await getProjectOr404(a.projectId);
-    const view = await payAppView(a.id);
     const d = await db();
     const seqs = await d.select().from(tasks).where(and(eq(tasks.projectId, p.id), eq(tasks.kind, "sequence")));
     const by = p.progressMethod === "pieces" ? "pieces" : "tonnage";
     const map = new Map(seqs.map(s => [s.id, { name: s.name, percent: sequencePercent(s, p.progressStage as Stage, by) }]));
-    const r = fillFromProgress(view.sheet.rows, map);
-    await writeLines(a.id, r.lines);
-    return { notes: r.notes, view: await payAppView(a.id) };
+    const notes = await lockedDraft(a.id, async tx => {
+      const r = fillFromProgress((await payAppView(a.id)).sheet.rows, map);
+      await writeLines(tx, a.id, r.lines);
+      return r.notes;
+    });
+    return { notes, view: await payAppView(a.id) };
   }),
 
   submit: protectedProcedure.input(z.object({ id: zId, submittedOn: zDayOpt })).mutation(async ({ ctx, input }) => {
     const a = await appOr404(input.id);
     await requireJobModule(ctx, a.projectId, FIN);
     guard(editBlocker(a.status));
-    const view = await payAppView(a.id);
-    if (view.problems.length) bad(`Fix before submitting: ${view.problems.join("; ")}`);
     const submittedOn = input.submittedOn ?? (await orgToday());
-    await (await db()).update(payApps).set({ status: "submitted", submittedOn }).where(and(eq(payApps.id, a.id), eq(payApps.status, "draft")));
+    const view = await lockedDraft(a.id, async tx => {
+      // Checked under the lock, so no save can slip in between the check and the status change.
+      const v = await payAppView(a.id);
+      if (v.problems.length) bad(`Fix before submitting: ${v.problems.join("; ")}`);
+      const p = await getProjectOr404(a.projectId);
+      await tx.update(payApps).set({ status: "submitted", submittedOn, sovSnapshot: await sovFor(a.projectId), contractSnapshot: p.contractValue }).where(eq(payApps.id, a.id));
+      return v;
+    });
     await logActivity(ctx, { projectId: a.projectId, entityType: "project", entityId: a.projectId, action: "updated", summary: `Submitted ${payAppLabel(a.number)} — ${view.summary.currentPaymentDue.toFixed(2)} due` });
     return payAppView(a.id);
   }),
@@ -322,7 +351,7 @@ export const billingRouter = router({
     await requireJobModule(ctx, a.projectId, FIN);
     const { apps } = await appsFor(a.projectId);
     guard(reopenBlocker(a, apps));
-    await (await db()).update(payApps).set({ status: "draft", submittedOn: null, approvedOn: null }).where(eq(payApps.id, a.id));
+    await (await db()).update(payApps).set({ status: "draft", submittedOn: null, approvedOn: null, sovSnapshot: null, contractSnapshot: null }).where(eq(payApps.id, a.id));
     await logActivity(ctx, { projectId: a.projectId, entityType: "project", entityId: a.projectId, action: "updated", summary: `Reopened ${payAppLabel(a.number)}` });
     return payAppView(a.id);
   }),

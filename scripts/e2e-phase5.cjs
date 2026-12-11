@@ -152,6 +152,33 @@ async function signIn(ctx, email, password) {
   ok(await page.getByText("Cost forecast · productivity").first().isVisible(), "Financials shows billing and forecast panels");
   await page.screenshot({ path: `${OUT}/p5-financials.png`, fullPage: true });
 
+  // 10. Review fixes: payments block reopen, issued apps are frozen, lines on issued apps stay, no save lands on a submitted app.
+  const reopenPaid = await call("billing.reopen", { id: app1.id });
+  ok(!reopenPaid.ok && /payment recorded/.test(reopenPaid.error), `an app with a payment recorded can't be reopened (${reopenPaid.error})`);
+  await must("projects.update", { id: job.id, contractValue: 120000 });
+  const sovNow = (await must("billing.overview", { projectId: job.id }, "GET")).sov;
+  const keepAll = sovNow.map(l => ({ id: l.id, itemNo: l.itemNo, description: l.itemNo === "1" ? "Renamed later" : l.description, scheduledValue: l.scheduledValue, sequenceTaskId: l.sequenceTaskId, coItemId: l.coItemId }));
+  await must("billing.saveSov", { projectId: job.id, lines: keepAll });
+  const frozen = await must("billing.get", { id: app1.id }, "GET");
+  ok(frozen.summary.originalContract === 100000 && frozen.sheet.rows[0].description === "Structural steel — Seq A", `Pay App #1 still shows what was submitted (${frozen.summary.originalContract}, ${frozen.sheet.rows[0].description})`);
+  const rm = await call("billing.saveSov", { projectId: job.id, lines: keepAll.filter(l => l.itemNo === "1") });
+  ok(!rm.ok, `a line on an issued app can't be removed (${rm.error})`);
+  await must("projects.update", { id: job.id, contractValue: 100000 });
+  const app3 = await must("billing.create", { projectId: job.id, periodTo: today });
+  let landed = 0;
+  for (let i = 0; i < 6; i++) {
+    await must("billing.update", { id: app3.id, lines: [{ sovLineId: lineA.id, workThisPeriod: 1000, storedMaterials: 5000 }] });
+    const [s, u] = await Promise.all([call("billing.submit", { id: app3.id }), call("billing.update", { id: app3.id, lines: [{ sovLineId: lineB.id, workThisPeriod: 999999, storedMaterials: 0 }] })]);
+    const v = await must("billing.get", { id: app3.id }, "GET");
+    if (v.app.status === "submitted") {
+      if (v.problems.length) landed++;
+      await must("billing.reopen", { id: app3.id });
+    }
+    if (!s.ok && !u.ok) landed++; // neither went through: something else is wrong
+  }
+  ok(landed === 0, `a save racing a submit never lands on the submitted app (${landed} of 6 bad)`);
+  await must("billing.remove", { id: app3.id });
+
   ok(errors.length === 0, `no page errors or 5xx (${errors.slice(0, 3).join(" | ")})`);
   await browser.close();
   console.log(failures ? `${failures} FAILED` : "ALL PASSED");
