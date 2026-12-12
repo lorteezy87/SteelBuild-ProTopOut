@@ -1,3 +1,4 @@
+import { isIssued, money, payAppDue, payAppLabel, receivables } from "./billing";
 import { certsDue } from "./certs";
 import { rentalsToCallOff, type RentalIn } from "./rentals";
 import type { BallInCourt } from "./ballInCourt";
@@ -53,9 +54,18 @@ type GateIn = { id: number; projectId: number; name: string; status: string; sta
 /** Look this far ahead (calendar days) for sequences about to start without a ready gate. */
 export const GATE_LOOKAHEAD_DAYS = 14;
 
+/** Per active job: its billing day, whether it has a schedule of values, payment terms and its pay apps. */
+export type BillingIn = {
+  projectId: number;
+  billingDay: number | null;
+  hasSov: boolean;
+  termsDays: number;
+  apps: { id: number; number: number; status: string; periodTo: string; submittedOn: string | null; currentPaymentDue: number; paidAmount: number }[];
+};
+
 type CertIn = { id: number; userId: number; name: string; certType: string; expiresOn: string | null };
 
-export function todaySummary(input: { today: string; sequences: SeqIn[]; deliveries: LoadIn[]; logs: LogIn[]; gates?: GateIn[]; certs?: CertIn[]; rentals?: (RentalIn & { projectId: number; description: string })[] }) {
+export function todaySummary(input: { today: string; sequences: SeqIn[]; deliveries: LoadIn[]; logs: LogIn[]; gates?: GateIn[]; certs?: CertIn[]; rentals?: (RentalIn & { projectId: number; description: string })[]; billing?: BillingIn[] }) {
   const week = plusDays(input.today, 7);
   const sequencesAtRisk = input.sequences
     .filter(s => SLIPPING.has(s.scheduleHealth))
@@ -79,5 +89,17 @@ export function todaySummary(input: { today: string; sequences: SeqIn[]; deliver
     .filter(g => g.status === "not_started" && g.gate !== "ready" && g.startDate != null && g.startDate <= horizon)
     .map(g => ({ id: g.id, projectId: g.projectId, label: g.name, date: g.startDate }))
     .sort(byDate);
-  return { sequencesAtRisk, loadsDue7, logsNeedingAction, noticeDeadlines, sequencesNotReady, certsDue: certsDue(input.certs ?? [], input.today), rentalsToCallOff: rentalsToCallOff(input.rentals ?? [], input.today) };
+  const payAppsDue: TodayRow[] = [];
+  const paymentsOverdue: TodayRow[] = [];
+  for (const b of input.billing ?? []) {
+    const due = payAppDue({ today: input.today, billingDay: b.billingDay, hasSov: b.hasSov, submittedOn: b.apps.filter(a => isIssued(a.status) && a.submittedOn).map(a => a.submittedOn as string) });
+    if (due) payAppsDue.push({ id: b.projectId, projectId: b.projectId, label: "Pay app due", date: due.dueOn });
+    for (const o of receivables(b.apps, input.today, b.termsDays).overdue) {
+      const a = b.apps.find(x => x.number === o.number)!;
+      paymentsOverdue.push({ id: a.id, projectId: b.projectId, label: `${payAppLabel(o.number)} · ${money(o.outstanding)} unpaid`, date: o.dueOn });
+    }
+  }
+  payAppsDue.sort(byDate);
+  paymentsOverdue.sort(byDate);
+  return { payAppsDue, paymentsOverdue, sequencesAtRisk, loadsDue7, logsNeedingAction, noticeDeadlines, sequencesNotReady, certsDue: certsDue(input.certs ?? [], input.today), rentalsToCallOff: rentalsToCallOff(input.rentals ?? [], input.today) };
 }

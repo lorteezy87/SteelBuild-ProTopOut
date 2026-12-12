@@ -18,6 +18,11 @@ import { requireJobModule } from "../security/guard";
 import { getValues } from "../services/customFields";
 import { projectCosts } from "../services/recompute";
 import { getProjectOr404, round2, zId } from "./_util";
+import { productivityForecast, receivables } from "@shared/billing";
+import { isStage, stageColumns } from "@shared/stages";
+import { tasks } from "../../drizzle/schema";
+import { orgToday } from "../services/calendars";
+import { billingSnapshot } from "./billing";
 
 /** Approved CO $ and backcharge exposure for a job. */
 export async function changeOrderTotals(projectId: number) {
@@ -121,8 +126,16 @@ export const financialsRouter = router({
         p.contractType === "lump_sum" ? revisedContract * pct : tmRevenue;
       const projectedCost = p.projectedCost ?? costs.total;
       const projectedMargin = revisedContract - projectedCost;
-      const billedToDate =
+      const invoicedToDate =
         Number(inv?.bill ?? 0) + Number(expInv?.bill ?? 0) + co.coBilled;
+      // Once a pay app is issued, billing is the latest app's gross completed & stored; before that, invoiced T&M.
+      const snap = await billingSnapshot(p.id);
+      const issued = snap.latestIssued;
+      const billedToDate = issued ? issued.summary.completedAndStored : invoicedToDate;
+      const rec = receivables(snap.apps, await orgToday(), p.paymentTermsDays);
+      const stage = isStage(p.progressStage) ? p.progressStage : "set";
+      const seqRows = await d.select().from(tasks).where(and(eq(tasks.projectId, p.id), eq(tasks.kind, "sequence")));
+      const erectedTons = seqRows.filter(t => !t.isSummary).reduce((sum, t) => sum + (t[stageColumns(stage).tons] ?? 0), 0);
       const byCode = await d
         .select({
           code: timeCodes.name,
@@ -206,7 +219,26 @@ export const financialsRouter = router({
         earnedRevenue: round2(earnedRevenue),
         billedToDate: round2(billedToDate),
         retainagePct: p.retainagePct,
-        retainageHeld: round2(billedToDate * (p.retainagePct / 100)),
+        retainageHeld: round2(issued ? issued.summary.retainage : billedToDate * (p.retainagePct / 100)),
+        billing: {
+          source: issued ? ("pay_apps" as const) : ("invoiced" as const),
+          latestApp: issued ? issued.number : null,
+          billedToDate: round2(billedToDate),
+          retainageHeld: round2(issued ? issued.summary.retainage : billedToDate * (p.retainagePct / 100)),
+          certified: rec.billed,
+          paid: rec.paid,
+          outstanding: rec.outstanding,
+          overdue: rec.overdue,
+          /** Billed − earned: positive = overbilled (billings in excess), negative = underbilled. */
+          overUnder: round2(billedToDate - earnedRevenue),
+        },
+        forecast: {
+          erectedTons: round2(erectedTons),
+          stage,
+          ...productivityForecast({ actualCost: costs.total, laborHours: costs.laborHours, erectedTons, totalTons: p.totalTons, estimatedManHours: p.estimatedManHours }),
+          estimatedManHours: p.estimatedManHours,
+          budget: p.budget,
+        },
         erectedTonsEstimate: round2(tons * pct),
         costPerTon: tons * pct > 0 ? round2(costs.total / (tons * pct)) : null,
         laborHoursPerTon:

@@ -168,6 +168,12 @@ export const projects = mysqlTable(
     longitude: double("longitude"),
     /** Weather days the contract allows; null = not stated. */
     weatherDaysAllowed: int("weatherDaysAllowed"),
+    /** Estimated field man-hours for the whole job (from the bid); null = not stated. */
+    estimatedManHours: double("estimatedManHours"),
+    /** Day of the month (1–28) the pay app is due; null = no reminder. */
+    billingDay: int("billingDay"),
+    /** Days after a pay app is submitted before its payment is overdue. */
+    paymentTermsDays: int("paymentTermsDays").default(30).notNull(),
     /** Cached NWS point lookup for the location above (cleared when it changes). */
     nwsTimeZone: varchar("nwsTimeZone", { length: 64 }),
     nwsStation: varchar("nwsStation", { length: 16 }),
@@ -1411,6 +1417,68 @@ export const modelJobs = mysqlTable("model_jobs", {
   updatedBy: int("updatedBy"),
   updatedAt: updatedAt(),
 });
+
+/* ------------------------------------------------------------------ */
+/* Billing (Phase 5) — rules in shared/billing.ts                      */
+/* ------------------------------------------------------------------ */
+
+/** Schedule of values: what the contract (and approved COs) is billed against, line by line. */
+export const sovLines = mysqlTable(
+  "sov_lines",
+  {
+    id: id(),
+    projectId: int("projectId").notNull(),
+    sortOrder: int("sortOrder").default(0).notNull(),
+    itemNo: varchar("itemNo", { length: 16 }).notNull(),
+    description: varchar("description", { length: 300 }).notNull(),
+    scheduledValue: double("scheduledValue").default(0).notNull(),
+    /** Sequence whose erection progress suggests this line's billing. */
+    sequenceTaskId: int("sequenceTaskId"),
+    /** Approved change order (wf item of app "co") this line bills. */
+    coItemId: int("coItemId"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  t => [index("sov_project").on(t.projectId)]
+);
+
+/** Monthly application for payment, numbered per job. */
+export const payApps = mysqlTable(
+  "pay_apps",
+  {
+    id: id(),
+    projectId: int("projectId").notNull(),
+    number: int("number").notNull(),
+    periodTo: day("periodTo").notNull(),
+    /** draft | submitted | approved | paid */
+    status: varchar("status", { length: 12 }).default("draft").notNull(),
+    retainagePct: double("retainagePct").default(10).notNull(),
+    submittedOn: day("submittedOn"),
+    approvedOn: day("approvedOn"),
+    paidAmount: double("paidAmount").default(0).notNull(),
+    paidOn: day("paidOn"),
+    notes: text("notes"),
+    /** Schedule of values and original contract as submitted; an issued app is shown from these, so later SOV/contract edits don't change it. */
+    sovSnapshot: json("sovSnapshot").$type<{ id: number; itemNo: string; description: string; scheduledValue: number; sequenceTaskId: number | null; coItemId: number | null }[]>(),
+    contractSnapshot: double("contractSnapshot"),
+    createdBy: int("createdBy"),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  t => [uniqueIndex("pay_apps_project_number").on(t.projectId, t.number)]
+);
+
+export const payAppLines = mysqlTable(
+  "pay_app_lines",
+  {
+    id: id(),
+    payAppId: int("payAppId").notNull(),
+    sovLineId: int("sovLineId").notNull(),
+    workThisPeriod: double("workThisPeriod").default(0).notNull(),
+    storedMaterials: double("storedMaterials").default(0).notNull(),
+  },
+  t => [uniqueIndex("pay_app_lines_app_sov").on(t.payAppId, t.sovLineId)]
+);
 
 /* ------------------------------------------------------------------ */
 /* Integration                                                         */

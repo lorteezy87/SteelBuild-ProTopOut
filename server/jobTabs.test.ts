@@ -12,8 +12,8 @@ describe("registry", () => {
     expect(new Set(JOB_TAB_KEYS).size).toBe(JOB_TAB_KEYS.length);
     expect(JOB_TAB_DEFS[0]).toMatchObject({ key: "overview", locked: true });
   });
-  it("only Financials is restricted to financial access", () => {
-    expect(JOB_TAB_DEFS.filter(t => t.fin).map(t => t.key)).toEqual(["financials"]);
+  it("only Financials and Billing are restricted to financial access", () => {
+    expect(JOB_TAB_DEFS.filter(t => t.fin).map(t => t.key)).toEqual(["financials", "billing"]);
   });
 });
 

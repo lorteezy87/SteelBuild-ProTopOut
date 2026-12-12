@@ -18,6 +18,8 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import type { RouterOutputs } from "@/lib/ref";
+import { Link } from "wouter";
 import { useJob } from "./JobContext";
 
 const ratioTone = (value: number | null) =>
@@ -168,12 +170,12 @@ export default function Financials() {
         <Kpi
           label="Billed to date"
           value={fmtMoney(data.billedToDate)}
-          sub="Invoiced time / expenses + billed COs"
+          sub={data.billing.source === "pay_apps" ? `Completed & stored on Pay App #${data.billing.latestApp}` : "Invoiced time / expenses + billed COs"}
         />
         <Kpi
           label="Retainage held"
           value={fmtMoney(data.retainageHeld)}
-          sub={`${fmtPct(data.retainagePct, 1)} of billed value`}
+          sub={data.billing.source === "pay_apps" ? `Held on Pay App #${data.billing.latestApp}` : `${fmtPct(data.retainagePct, 1)} of billed value`}
         />
         <Kpi
           label="Backcharge exposure"
@@ -182,6 +184,7 @@ export default function Financials() {
           tone={data.changeOrders.bcOutstanding > 0 ? "amber" : "gray"}
         />
       </div>
+      <BillingPanels data={data} projectId={projectId} />
       <Panel title="Earned value analysis" bodyClassName="p-3">
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <Kpi
@@ -383,6 +386,55 @@ export default function Financials() {
         )}
       </Panel>
       <FinancialTransactions projectId={projectId} />
+    </div>
+  );
+}
+
+type Summary = RouterOutputs["financials"]["summary"];
+
+/** Pay-app receivables, over/under billing and the productivity forecast. */
+function BillingPanels({ data, projectId }: { data: Summary; projectId: number }) {
+  const b = data.billing;
+  const f = data.forecast;
+  const overdue = b.overdue.reduce((t, o) => t + o.outstanding, 0);
+  return (
+    <div className="grid gap-3 lg:grid-cols-2">
+      <Panel title="Billing & receivables" bodyClassName="p-3" actions={<Link href={`/jobs/${projectId}/billing`} className="text-xs underline">Open billing</Link>}>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Kpi
+            label={b.overUnder >= 0 ? "Overbilled" : "Underbilled"}
+            value={fmtMoney(Math.abs(b.overUnder))}
+            sub="Billed to date − earned revenue"
+            tone={b.overUnder < 0 ? "amber" : "gray"}
+          />
+          <Kpi label="Certified for payment" value={fmtMoney(b.certified)} sub={`${fmtMoney(b.paid)} received`} />
+          <Kpi label="Outstanding" value={fmtMoney(b.outstanding)} sub="Certified − received" tone={b.outstanding > 0 ? "amber" : "gray"} />
+          <Kpi
+            label="Overdue"
+            value={fmtMoney(overdue)}
+            sub={b.overdue.length ? b.overdue.map(o => `Pay App #${o.number}`).join(", ") : "Nothing past terms"}
+            tone={overdue > 0 ? "red" : "green"}
+          />
+        </div>
+      </Panel>
+      <Panel title="Cost forecast · productivity" bodyClassName="p-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Kpi
+            label="Man-hours / ton"
+            value={f.actualMhPerTon == null ? "—" : `${fmtNum(f.actualMhPerTon, 2)} h/t`}
+            sub={f.estMhPerTon == null ? "Enter the bid man-hours on the job to compare" : `Estimate ${fmtNum(f.estMhPerTon, 2)} h/t`}
+            tone={f.actualMhPerTon != null && f.estMhPerTon != null ? (f.actualMhPerTon > f.estMhPerTon ? "red" : "green") : "gray"}
+          />
+          <Kpi label="Erected tons" value={fmtTons(f.erectedTons)} sub={`From sequence ${f.stage} progress`} />
+          <Kpi label="Cost / erected ton" value={f.costPerTon == null ? "—" : fmtMoney(f.costPerTon)} sub="Actual cost / erected tons" />
+          <Kpi
+            label="EAC · by productivity"
+            value={f.eacByProductivity == null ? "—" : fmtMoney(f.eacByProductivity)}
+            sub={f.eacByProductivity == null ? "Needs erected tons" : `Cost to complete ${fmtMoney(Math.max(0, f.eacByProductivity - data.costs.total))}`}
+            tone={f.eacByProductivity != null && f.eacByProductivity > f.budget ? "red" : "gray"}
+          />
+        </div>
+      </Panel>
     </div>
   );
 }

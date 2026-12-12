@@ -33,6 +33,7 @@ const TAB_COMPONENTS: Record<string, LazyExoticComponent<ComponentType>> = {
   rentals: lazy(() => import("./Rentals")),
   photos: lazy(() => import("./Photos")),
   financials: lazy(() => import("./Financials")),
+  billing: lazy(() => import("./Billing")),
   documents: lazy(() => import("./Documents")),
   baselines: lazy(() => import("./Baselines")),
   activity: lazy(() => import("./Activity")),

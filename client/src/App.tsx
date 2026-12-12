@@ -35,6 +35,7 @@ const JhaPrint = lazy(() => import("./pages/print/Jha"));
 const PtpPrint = lazy(() => import("./pages/print/Ptp"));
 const ToolboxPrint = lazy(() => import("./pages/print/Toolbox"));
 const CertMatrix = lazy(() => import("./pages/print/CertMatrix"));
+const PayAppPrint = lazy(() => import("./pages/print/PayApp"));
 
 function Routes() {
   return (
@@ -89,6 +90,7 @@ function PrintRoutes() {
         <Route path="/print/ptp/:id">{p => <PtpPrint params={p} />}</Route>
         <Route path="/print/toolbox/:id">{p => <ToolboxPrint params={p} />}</Route>
         <Route path="/print/certs" component={CertMatrix} />
+        <Route path="/print/payapp/:id">{p => <PayAppPrint params={p} />}</Route>
         <Route component={NotFound} />
       </Switch>
     </Suspense>
