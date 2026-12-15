@@ -59,7 +59,7 @@ export const todayRouter = router({
     const billing = await Promise.all(
       finIds.map(async id => {
         const b = await billingSnapshot(id);
-        return { projectId: id, billingDay: b.project.billingDay, hasSov: b.hasSov, termsDays: b.project.paymentTermsDays, apps: b.apps };
+        return { projectId: id, billingDay: b.project.billingDay, hasSov: b.hasSov, termsDays: b.project.paymentTermsDays, balanceToFinish: b.balanceToFinish, apps: b.apps };
       })
     );
     const summary = todaySummary({

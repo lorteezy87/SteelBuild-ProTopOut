@@ -1439,7 +1439,8 @@ export const sovLines = mysqlTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
-  t => [index("sov_project").on(t.projectId)]
+  // A change order goes on a job's schedule of values once (NULL coItemId: base lines, any number).
+  t => [index("sov_project").on(t.projectId), uniqueIndex("sov_project_co").on(t.projectId, t.coItemId)]
 );
 
 /** Monthly application for payment, numbered per job. */

@@ -38,6 +38,9 @@ import {
   modelReads,
   jobTabs,
   userViewPrefs,
+  payAppLines,
+  payApps,
+  sovLines,
 } from "../../drizzle/schema";
 import { protectedProcedure, router } from "../_core/trpc";
 import { db } from "../db";
@@ -446,6 +449,10 @@ export const projectsRouter = router({
     await d.delete(activities).where(eq(activities.projectId, p.id));
     await d.delete(projectCompanies).where(eq(projectCompanies.projectId, p.id));
     await d.delete(jobTabs).where(eq(jobTabs.projectId, p.id));
+    const pas = await d.select({ id: payApps.id }).from(payApps).where(eq(payApps.projectId, p.id));
+    if (pas.length) await d.delete(payAppLines).where(inArray(payAppLines.payAppId, pas.map(x => x.id)));
+    await d.delete(payApps).where(eq(payApps.projectId, p.id));
+    await d.delete(sovLines).where(eq(sovLines.projectId, p.id));
     // Per-job view state (scope "job.*", scopeId = job id) has nothing left to describe.
     await d.delete(userViewPrefs).where(and(like(userViewPrefs.scope, "job.%"), eq(userViewPrefs.scopeId, String(p.id))));
     await deleteValues("project", [p.id]);

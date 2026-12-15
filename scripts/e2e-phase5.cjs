@@ -130,7 +130,7 @@ async function signIn(ctx, email, password) {
   // 8. Today: payment overdue, and pay app due when the billing day is within 5 days.
   const t = await must("today.summary", undefined, "GET");
   const flat = JSON.stringify(t);
-  ok(flat.includes("Pay App #1 · 11,500.00 unpaid"), "Today lists the overdue payment");
+  ok(flat.includes("Pay App #1 unpaid"), "Today lists the overdue payment");
   if (dom <= 26) ok(flat.includes("Pay app due") && flat.includes(`"projectId":${job.id}`), `Today lists this month's pay app as due (billing day ${billingDay})`);
   else console.log(`SKIP pay-app-due check (billing day would be ${billingDay}, today ${today})`);
 

@@ -15,6 +15,7 @@ import {
   drawingSheets,
   users,
   sequenceGateOverrides,
+  sovLines,
 } from "../../drizzle/schema";
 import { protectedProcedure, router } from "../_core/trpc";
 import { db } from "../db";
@@ -369,6 +370,8 @@ export const tasksRouter = router({
     await deleteValues("task", ids);
     await d.delete(tasks).where(inArray(tasks.id, ids));
     await d.update(drawingSheets).set({ sequenceTaskId: null }).where(inArray(drawingSheets.sequenceTaskId, ids));
+    // Schedule-of-values lines that followed a deleted sequence stop following it (bill them by hand).
+    await d.update(sovLines).set({ sequenceTaskId: null }).where(inArray(sovLines.sequenceTaskId, ids));
     resetSec(ctx);
     await recomputeWithDownstream(t.projectId);
     await logActivity(ctx, { projectId: t.projectId, entityType: "task", entityId: t.id, action: "delete", summary: `deleted "${t.name}"${ids.length > 1 ? ` and ${ids.length - 1} subtasks` : ""}` });

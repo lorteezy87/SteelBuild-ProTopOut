@@ -24,7 +24,7 @@ TopOut is one Node service plus a MySQL 8 database and a Cloudflare R2 bucket. R
 
 `PORT` is set by Railway. Do **not** set `R2_ENDPOINT` or `NWS_BASE_URL` in production (they exist for local testing). Weather needs no key: the server calls api.weather.gov directly.
 
-Updates: every deploy runs `drizzle-kit migrate` before the server starts, so new tables and columns (Phase 2 adds migrations 0001–0004, Phase 3 adds 0005–0009, Phase 4 adds 0010–0011, the job tab update adds 0012, Phase 5 adds 0013–0014) apply automatically.
+Updates: every deploy runs `drizzle-kit migrate` before the server starts, so new tables and columns (Phase 2 adds migrations 0001–0004, Phase 3 adds 0005–0009, Phase 4 adds 0010–0011, the job tab update adds 0012, Phase 5 adds 0013–0014, Phase 5.1 adds 0015) apply automatically.
 
 ## 4. Domain
 App service → **Settings → Networking → Generate Domain** (or add a custom domain). HTTPS is required: the session cookie is `Secure`.
@@ -43,3 +43,5 @@ The app installs a service worker the first time it's opened over HTTPS, so open
 
 ## Billing update (Phase 5)
 The deploy runs migrations `0013_billing` and `0014_pay_app_snapshot` automatically. It adds the schedule of values, pay app tables and three job fields: estimated man-hours, billing day and payment terms. Existing jobs are not changed; billing starts once a schedule of values is entered. Billing is financial data: it never stays on a tablet for offline use.
+
+Phase 5.1 adds migration `0015_sov_co_unique`: a change order can be on a job's schedule of values only once. Before adding that rule it removes duplicate change-order lines that were never billed. If a duplicate has already been billed, the migration stops with a duplicate-key error. Fix it by hand: move the billing to one line, delete the other, then redeploy.

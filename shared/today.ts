@@ -1,4 +1,4 @@
-import { isIssued, money, payAppDue, payAppLabel, receivables } from "./billing";
+import { isIssued, payAppDue, payAppLabel, receivables } from "./billing";
 import { certsDue } from "./certs";
 import { rentalsToCallOff, type RentalIn } from "./rentals";
 import type { BallInCourt } from "./ballInCourt";
@@ -60,6 +60,8 @@ export type BillingIn = {
   billingDay: number | null;
   hasSov: boolean;
   termsDays: number;
+  /** Left to bill on the current contract after the latest issued app; null when none is issued. */
+  balanceToFinish?: number | null;
   apps: { id: number; number: number; status: string; periodTo: string; submittedOn: string | null; currentPaymentDue: number; paidAmount: number }[];
 };
 
@@ -92,11 +94,11 @@ export function todaySummary(input: { today: string; sequences: SeqIn[]; deliver
   const payAppsDue: TodayRow[] = [];
   const paymentsOverdue: TodayRow[] = [];
   for (const b of input.billing ?? []) {
-    const due = payAppDue({ today: input.today, billingDay: b.billingDay, hasSov: b.hasSov, submittedOn: b.apps.filter(a => isIssued(a.status) && a.submittedOn).map(a => a.submittedOn as string) });
+    const due = payAppDue({ today: input.today, billingDay: b.billingDay, hasSov: b.hasSov, balanceToFinish: b.balanceToFinish, submittedOn: b.apps.filter(a => isIssued(a.status) && a.submittedOn).map(a => a.submittedOn as string) });
     if (due) payAppsDue.push({ id: b.projectId, projectId: b.projectId, label: "Pay app due", date: due.dueOn });
     for (const o of receivables(b.apps, input.today, b.termsDays).overdue) {
       const a = b.apps.find(x => x.number === o.number)!;
-      paymentsOverdue.push({ id: a.id, projectId: b.projectId, label: `${payAppLabel(o.number)} · ${money(o.outstanding)} unpaid`, date: o.dueOn });
+      paymentsOverdue.push({ id: a.id, projectId: b.projectId, label: `${payAppLabel(o.number)} unpaid`, date: o.dueOn });
     }
   }
   payAppsDue.sort(byDate);

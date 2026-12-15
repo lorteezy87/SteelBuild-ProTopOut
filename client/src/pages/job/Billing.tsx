@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { PAY_APP_STATUSES, type PayAppStatus } from "@shared/billing";
@@ -16,7 +16,7 @@ import { useJob, useSearchParam } from "./JobContext";
 export const PAY_APP_TONE: Record<PayAppStatus, "gray" | "blue" | "amber" | "green"> = { draft: "gray", submitted: "blue", approved: "amber", paid: "green" };
 const money = (n: number | null | undefined) => fmtMoney(n, { cents: true });
 
-type SovDraft = { id?: number; itemNo: string; description: string; scheduledValue: number; sequenceTaskId: number | null; coItemId: number | null; billedToDate: number };
+type SovDraft = { id?: number; itemNo: string; description: string; scheduledValue: number; sequenceTaskId: number | null; coItemId: number | null; billedToDate: number; onIssuedApp: boolean };
 
 /** Job tab: schedule of values and monthly pay applications. */
 export default function Billing() {
@@ -148,31 +148,44 @@ const ordinal = (n: number) => (n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 &
 type Overview = RouterOutputs["billing"]["overview"];
 
 function SovEditor({ projectId, data, onClose }: { projectId: number; data: Overview; onClose: () => void }) {
-  const [lines, setLines] = useState<SovDraft[]>([]);
-  useEffect(() => setLines(data.sov.map(s => ({ ...s }))), [data.sov]);
+  // Seeded on open, so the editor never starts empty (an empty list would read as "everything removed").
+  const [lines, setLines] = useState<SovDraft[]>(() => data.sov.map(s => ({ ...s })));
+  const dirtyRef = useRef(false);
+  // A background refetch doesn't overwrite lines being edited.
+  useEffect(() => {
+    if (!dirtyRef.current) setLines(data.sov.map(s => ({ ...s })));
+  }, [data.sov]);
+  const strip = (ls: SovDraft[]) => JSON.stringify(ls.map(({ billedToDate: _b, onIssuedApp: _o, ...l }) => l));
+  const dirty = strip(lines) !== strip(data.sov.map(s => ({ ...s })));
+  dirtyRef.current = dirty;
+  const close = () => {
+    if (dirty && !window.confirm("Discard the changes you haven't saved on the schedule of values?")) return;
+    onClose();
+  };
   const utils = trpc.useUtils();
   const onError = (e: unknown) => toast.error(errMsg(e));
   const refresh = () => utils.billing.overview.invalidate({ projectId });
-  const save = trpc.billing.saveSov.useMutation({ onSuccess: async () => { await refresh(); toast.success("Schedule of values saved."); onClose(); }, onError });
-  const addCos = trpc.billing.addApprovedCos.useMutation({ onSuccess: async r => { await refresh(); toast.success(r.added ? `Added ${r.added} change order line${r.added === 1 ? "" : "s"}.` : "No approved change orders to add."); onClose(); }, onError });
+  const save = trpc.billing.saveSov.useMutation({ onSuccess: async () => { dirtyRef.current = false; await refresh(); toast.success("Schedule of values saved."); onClose(); }, onError });
+  // Stays open so the new lines can be reviewed; only offered with nothing unsaved, so no edit is lost.
+  const addCos = trpc.billing.addApprovedCos.useMutation({ onSuccess: async r => { await refresh(); toast.success(r.added ? `Added ${r.added} change order line${r.added === 1 ? "" : "s"}.` : "No approved change orders to add."); }, onError });
   const setLine = (i: number, patch: Partial<SovDraft>) => setLines(ls => ls.map((l, n) => (n === i ? { ...l, ...patch } : l)));
   const base = lines.filter(l => l.coItemId == null).reduce((t, l) => t + (l.scheduledValue || 0), 0);
   const diff = Math.round((base - data.contractValue) * 100) / 100;
   const nextItem = () => String(lines.filter(l => l.coItemId == null).length + 1);
   const doSave = () => {
     if (lines.some(l => !l.itemNo.trim() || !l.description.trim())) return toast.error("Every line needs an item number and a description.");
-    save.mutate({ projectId, lines: lines.map(({ billedToDate: _b, ...l }) => ({ ...l, itemNo: l.itemNo.trim(), description: l.description.trim() })) });
+    save.mutate({ projectId, lines: lines.map(({ billedToDate: _b, onIssuedApp: _o, ...l }) => ({ ...l, itemNo: l.itemNo.trim(), description: l.description.trim() })) });
   };
   return (
     <RecordDrawer
       open
-      onOpenChange={o => !o && onClose()}
+      onOpenChange={o => !o && close()}
       eyebrow="Billing"
       title="Schedule of values"
       width={1000}
       footer={
         <div className="flex flex-wrap items-center gap-2">
-          {data.coNotOnSov.length > 0 && <Button variant="outline" disabled={addCos.isPending} onClick={() => addCos.mutate({ projectId })}>Add {data.coNotOnSov.length} approved CO{data.coNotOnSov.length === 1 ? "" : "s"}</Button>}
+          {data.coNotOnSov.length > 0 && <Button variant="outline" disabled={addCos.isPending || dirty} title={dirty ? "Save your changes first" : undefined} onClick={() => addCos.mutate({ projectId })}>Add {data.coNotOnSov.length} approved CO{data.coNotOnSov.length === 1 ? "" : "s"}</Button>}
           <span className={`ml-auto text-sm ${diff === 0 ? "text-[var(--tp-muted)]" : "text-[var(--tp-red)]"}`}>
             Base lines {money(base)} {diff === 0 ? "= contract" : `${diff > 0 ? "over" : "under"} contract by ${money(Math.abs(diff))}`}
           </span>
@@ -192,10 +205,10 @@ function SovEditor({ projectId, data, onClose }: { projectId: number; data: Over
                   <td>
                     <SimpleSelect size="sm" allowNone noneLabel="— Not linked —" value={l.sequenceTaskId ? String(l.sequenceTaskId) : null} options={data.sequences.map(s => ({ value: String(s.id), label: s.name }))} onChange={v => setLine(i, { sequenceTaskId: v ? Number(v) : null })} />
                   </td>
-                  <td><NumberInput min={0} step="0.01" value={l.scheduledValue} onChange={v => setLine(i, { scheduledValue: v ?? 0 })} /></td>
+                  <td><NumberInput min={l.coItemId != null ? undefined : 0} step="0.01" value={l.scheduledValue} onChange={v => setLine(i, { scheduledValue: v ?? 0 })} /></td>
                   <td className="right num">{l.billedToDate ? money(l.billedToDate) : "—"}</td>
                   <td>
-                    <Button size="icon" variant="ghost" aria-label="Remove line" disabled={l.billedToDate > 0} title={l.billedToDate > 0 ? "Billed — can't be removed" : "Remove line"} onClick={() => setLines(ls => ls.filter((_, n) => n !== i))}>
+                    <Button size="icon" variant="ghost" aria-label="Remove line" disabled={l.billedToDate !== 0 || l.onIssuedApp} title={l.billedToDate !== 0 || l.onIssuedApp ? "On an issued pay app — can't be removed" : "Remove line"} onClick={() => setLines(ls => ls.filter((_, n) => n !== i))}>
                       <Trash2 className="size-4" />
                     </Button>
                   </td>
@@ -204,10 +217,10 @@ function SovEditor({ projectId, data, onClose }: { projectId: number; data: Over
             </tbody>
           </table>
         </div>
-        <Button size="sm" variant="outline" onClick={() => setLines(ls => [...ls, { itemNo: nextItem(), description: "", scheduledValue: 0, sequenceTaskId: null, coItemId: null, billedToDate: 0 }])}>
+        <Button size="sm" variant="outline" onClick={() => setLines(ls => [...ls, { itemNo: nextItem(), description: "", scheduledValue: 0, sequenceTaskId: null, coItemId: null, billedToDate: 0, onIssuedApp: false }])}>
           <Plus className="size-3.5" /> Line
         </Button>
-        <p className="text-sm text-[var(--tp-muted)]">Base lines must add up to the original contract ({money(data.contractValue)}). Approved change orders go on as their own lines. A billed line can't be removed or set below what's billed.</p>
+        <p className="text-sm text-[var(--tp-muted)]">Base lines must add up to the original contract ({money(data.contractValue)}). Approved change orders go on as their own lines; a deductive change order is a credit (negative) line. A line on an issued pay app can't be removed, and a billed line can't be set below what's billed.</p>
       </div>
     </RecordDrawer>
   );
