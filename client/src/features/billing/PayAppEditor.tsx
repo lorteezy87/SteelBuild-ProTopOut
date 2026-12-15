@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { PAY_APP_STATUSES, round2, type PayAppStatus } from "@shared/billing";
+import { PAY_APP_STATUSES, liveSheet, round2, rowProblem, type PayAppStatus } from "@shared/billing";
 import { ErrorState, Field, Panel, TitleBlock } from "@/components/brand/Layout";
 import { ConfirmButton, NumberInput, RecordDrawer } from "@/components/brand/Controls";
 import { Pill } from "@/components/brand/Status";
@@ -22,20 +22,27 @@ export function PayAppEditor({ id, projectId, onClose }: { id: number; projectId
   const [head, setHead] = useState({ periodTo: "", retainagePct: 10, notes: "" });
   const [payment, setPayment] = useState<{ amount: number | null; on: string } | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
+  // A background refetch must not wipe what's being typed; after our own save it re-seeds.
+  const dirtyRef = useRef(false);
+  const reseed = useRef(true);
   useEffect(() => {
     if (!q.data) return;
+    if (dirtyRef.current && !reseed.current) return;
+    reseed.current = false;
     setEdits(new Map(q.data.sheet.rows.map(r => [r.sovLineId, { workThisPeriod: r.thisPeriod, storedMaterials: r.storedMaterials }])));
     setHead({ periodTo: q.data.app.periodTo, retainagePct: q.data.app.retainagePct, notes: q.data.app.notes ?? "" });
   }, [q.data]);
   const refresh = () => Promise.all([utils.billing.get.invalidate({ id }), utils.billing.overview.invalidate({ projectId }), utils.financials.summary.invalidate({ projectId })]);
   const onError = (e: unknown) => toast.error(errMsg(e));
   const ok = (msg: string) => async () => {
+    reseed.current = true;
     await refresh();
     toast.success(msg);
   };
   const save = trpc.billing.update.useMutation({ onSuccess: ok("Pay app saved."), onError });
   const fill = trpc.billing.fill.useMutation({
     onSuccess: async r => {
+      reseed.current = true;
       await refresh();
       setNotes(r.notes);
       toast.success(r.notes.length ? "Filled from progress — see the notes." : "Filled from progress.");
@@ -50,16 +57,12 @@ export function PayAppEditor({ id, projectId, onClose }: { id: number; projectId
 
   const live = useMemo(() => {
     if (!q.data) return null;
-    const rows = q.data.sheet.rows.map(r => {
-      const e = edits.get(r.sovLineId) ?? { workThisPeriod: r.thisPeriod, storedMaterials: r.storedMaterials };
-      const completed = round2(r.fromPrevious + e.workThisPeriod + e.storedMaterials);
-      return { ...r, thisPeriod: e.workThisPeriod, storedMaterials: e.storedMaterials, completedAndStored: completed, pct: r.scheduledValue > 0 ? (completed / r.scheduledValue) * 100 : null, balance: round2(r.scheduledValue - completed) };
-    });
-    const completed = round2(rows.reduce((t, r) => t + r.completedAndStored, 0));
-    const retainage = round2(completed * (head.retainagePct / 100));
-    const earned = round2(completed - retainage);
+    // Same per-line math as the saved app, so a draft never shows a figure a cent off from the printed one.
+    const sheet = liveSheet(q.data.sheet.rows, edits, head.retainagePct);
+    const t = sheet.totals;
     const s = q.data.summary;
-    return { rows, completed, retainage, earned, due: round2(earned - s.previousCertificates), balanceToFinish: round2(s.contractSumToDate - earned), thisPeriod: round2(rows.reduce((t, r) => t + r.thisPeriod, 0)) };
+    const earned = round2(t.completedAndStored - t.retainage);
+    return { rows: sheet.rows, completed: t.completedAndStored, retainage: t.retainage, earned, stored: t.storedMaterials, due: round2(earned - s.previousCertificates), balanceToFinish: round2(s.contractSumToDate - earned), thisPeriod: t.thisPeriod };
   }, [q.data, edits, head.retainagePct]);
 
   if (q.isLoading) return null;
@@ -75,6 +78,11 @@ export function PayAppEditor({ id, projectId, onClose }: { id: number; projectId
       const e = edits.get(r.sovLineId);
       return e && (e.workThisPeriod !== r.thisPeriod || e.storedMaterials !== r.storedMaterials);
     });
+  dirtyRef.current = dirty;
+  const close = () => {
+    if (dirty && !window.confirm("Discard the changes you haven't saved on this pay app?")) return;
+    onClose();
+  };
   const setEdit = (sovLineId: number, patch: Partial<Edit>) =>
     setEdits(m => {
       const next = new Map(m);
@@ -93,7 +101,7 @@ export function PayAppEditor({ id, projectId, onClose }: { id: number; projectId
   return (
     <RecordDrawer
       open
-      onOpenChange={o => !o && onClose()}
+      onOpenChange={o => !o && close()}
       eyebrow="Application for payment"
       title={`${app.label} · period to ${fmtDate(app.periodTo)}`}
       width={1180}
@@ -162,7 +170,7 @@ export function PayAppEditor({ id, projectId, onClose }: { id: number; projectId
               </thead>
               <tbody>
                 {live.rows.map(r => (
-                  <tr key={r.sovLineId} className={r.completedAndStored > r.scheduledValue + 0.005 || r.completedAndStored < -0.005 ? "bg-[color-mix(in_oklab,var(--tp-red)_10%,transparent)]" : undefined}>
+                  <tr key={r.sovLineId} className={rowProblem(r) ? "bg-[color-mix(in_oklab,var(--tp-red)_10%,transparent)]" : undefined}>
                     <td className="num">{r.itemNo}</td>
                     <td>{r.description}</td>
                     <td className="right num">{money(r.scheduledValue)}</td>
@@ -179,7 +187,7 @@ export function PayAppEditor({ id, projectId, onClose }: { id: number; projectId
                   <td className="right num">{money(q.data.sheet.totals.scheduledValue)}</td>
                   <td className="right num">{money(q.data.sheet.totals.fromPrevious)}</td>
                   <td className="right num">{money(live.thisPeriod)}</td>
-                  <td className="right num">{money(live.rows.reduce((t, r) => t + r.storedMaterials, 0))}</td>
+                  <td className="right num">{money(live.stored)}</td>
                   <td className="right num">{money(live.completed)}</td>
                   <td />
                   <td className="right num">{money(round2(q.data.sheet.totals.scheduledValue - live.completed))}</td>
@@ -215,9 +223,9 @@ export function PayAppEditor({ id, projectId, onClose }: { id: number; projectId
 
         {payment && (
           <Panel title="Record payment" bodyClassName="flex flex-wrap items-end gap-3 p-3">
-            <Field label="Amount received ($)"><NumberInput min={0} step="0.01" value={payment.amount} onChange={v => setPayment(p => p && { ...p, amount: v })} /></Field>
+            <Field label={s.currentPaymentDue < 0 ? "Amount credited ($, negative)" : "Amount received ($)"}><NumberInput min={s.currentPaymentDue < 0 ? undefined : 0} step="0.01" value={payment.amount} onChange={v => setPayment(p => p && { ...p, amount: v })} /></Field>
             <Field label="Received on"><Input type="date" value={payment.on} onChange={e => setPayment(p => p && { ...p, on: e.target.value })} /></Field>
-            <span className="pb-2 text-sm text-[var(--tp-muted)]">Total received on this app, of {money(s.currentPaymentDue)} due.</span>
+            <span className="pb-2 text-sm text-[var(--tp-muted)]">{s.currentPaymentDue < 0 ? `Total credited to the GC on this app, of the ${money(s.currentPaymentDue)} credit.` : `Total received on this app, of ${money(s.currentPaymentDue)} due.`}</span>
             <Button className="ml-auto" disabled={payment.amount == null || !payment.on || pay.isPending} onClick={() => payment.amount != null && pay.mutate({ id, paidAmount: payment.amount, paidOn: payment.on })}>Save payment</Button>
             <Button variant="ghost" onClick={() => setPayment(null)}>Cancel</Button>
           </Panel>

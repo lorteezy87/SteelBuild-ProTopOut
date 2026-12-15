@@ -112,6 +112,6 @@ describe("todaySummary — billing", () => {
   });
   it("lists unpaid pay apps past the job's payment terms", () => {
     const owed = job({ billingDay: null, apps: [{ id: 4, number: 2, status: "approved", periodTo: "2026-10-25", submittedOn: "2026-10-26", currentPaymentDue: 25200, paidAmount: 10000 }] });
-    expect(todaySummary({ ...base, billing: [owed] }).paymentsOverdue).toEqual([{ id: 4, projectId: 9, label: "Pay App #2 · 15,200.00 unpaid", date: "2026-11-25" }]);
+    expect(todaySummary({ ...base, billing: [owed] }).paymentsOverdue).toEqual([{ id: 4, projectId: 9, label: "Pay App #2 unpaid", date: "2026-11-25" }]);
   });
 });

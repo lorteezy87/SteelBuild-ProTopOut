@@ -58,31 +58,30 @@ export function carriedStoredMaterials(prior: PriorApp[], number: number): AppLi
   return last.lines.filter(l => l.storedMaterials !== 0).map(l => ({ sovLineId: l.sovLineId, workThisPeriod: 0, storedMaterials: l.storedMaterials }));
 }
 
-/** G703 continuation sheet for one app. */
-export function continuationSheet(sov: SovLine[], app: { number: number; retainagePct: number; lines: AppLineIn[] }, prior: PriorApp[]): Sheet {
-  const prev = previousWork(prior, app.number);
-  const mine = new Map(app.lines.map(l => [l.sovLineId, l]));
-  const rate = app.retainagePct / 100;
-  const rows: SheetRow[] = sov.map(s => {
-    const fromPrevious = round2(prev.get(s.id) ?? 0);
-    const thisPeriod = round2(mine.get(s.id)?.workThisPeriod ?? 0);
-    const storedMaterials = round2(mine.get(s.id)?.storedMaterials ?? 0);
-    const completedAndStored = round2(fromPrevious + thisPeriod + storedMaterials);
-    return {
-      sovLineId: s.id,
-      sequenceTaskId: s.sequenceTaskId,
-      itemNo: s.itemNo,
-      description: s.description,
-      scheduledValue: round2(s.scheduledValue),
-      fromPrevious,
-      thisPeriod,
-      storedMaterials,
-      completedAndStored,
-      pct: s.scheduledValue > 0 ? round2((completedAndStored / s.scheduledValue) * 100) : null,
-      balance: round2(s.scheduledValue - completedAndStored),
-      retainage: round2(completedAndStored * rate),
-    };
-  });
+type RowBase = { sovLineId: number; sequenceTaskId: number | null; itemNo: string; description: string; scheduledValue: number };
+
+/** One G703 row. Retainage is rounded per row, and the sheet's retainage is the sum of the rows. */
+function sheetRow(b: RowBase, fromPrevious: number, thisPeriod: number, storedMaterials: number, rate: number): SheetRow {
+  const scheduledValue = round2(b.scheduledValue);
+  const completedAndStored = round2(fromPrevious + thisPeriod + storedMaterials);
+  return {
+    sovLineId: b.sovLineId,
+    sequenceTaskId: b.sequenceTaskId,
+    itemNo: b.itemNo,
+    description: b.description,
+    scheduledValue,
+    fromPrevious,
+    thisPeriod,
+    storedMaterials,
+    completedAndStored,
+    // A credit line (negative value) reads as the share of the credit taken.
+    pct: scheduledValue !== 0 ? round2((completedAndStored / scheduledValue) * 100) : null,
+    balance: round2(scheduledValue - completedAndStored),
+    retainage: round2(completedAndStored * rate),
+  };
+}
+
+function sheetOf(rows: SheetRow[]): Sheet {
   const sum = (k: "scheduledValue" | "fromPrevious" | "thisPeriod" | "storedMaterials" | "completedAndStored" | "balance" | "retainage") => round2(rows.reduce((t, r) => t + r[k], 0));
   const scheduledValue = sum("scheduledValue");
   const completedAndStored = sum("completedAndStored");
@@ -99,6 +98,35 @@ export function continuationSheet(sov: SovLine[], app: { number: number; retaina
       retainage: sum("retainage"),
     },
   };
+}
+
+/** G703 continuation sheet for one app. */
+export function continuationSheet(sov: SovLine[], app: { number: number; retainagePct: number; lines: AppLineIn[] }, prior: PriorApp[]): Sheet {
+  const prev = previousWork(prior, app.number);
+  const mine = new Map(app.lines.map(l => [l.sovLineId, l]));
+  const rate = app.retainagePct / 100;
+  return sheetOf(
+    sov.map(s =>
+      sheetRow(
+        { sovLineId: s.id, sequenceTaskId: s.sequenceTaskId, itemNo: s.itemNo, description: s.description, scheduledValue: s.scheduledValue },
+        round2(prev.get(s.id) ?? 0),
+        round2(mine.get(s.id)?.workThisPeriod ?? 0),
+        round2(mine.get(s.id)?.storedMaterials ?? 0),
+        rate
+      )
+    )
+  );
+}
+
+/** The sheet a draft shows while it's being typed: the saved rows with unsaved entries applied, added up exactly as the server does. */
+export function liveSheet(rows: SheetRow[], edits: Map<number, { workThisPeriod: number; storedMaterials: number }>, retainagePct: number): Sheet {
+  const rate = retainagePct / 100;
+  return sheetOf(
+    rows.map(r => {
+      const e = edits.get(r.sovLineId);
+      return sheetRow(r, r.fromPrevious, round2(e?.workThisPeriod ?? r.thisPeriod), round2(e?.storedMaterials ?? r.storedMaterials), rate);
+    })
+  );
 }
 
 export type PayAppSummary = {
@@ -143,13 +171,25 @@ export function previousCertificatesFor(sov: SovLine[], apps: PriorApp[], number
   return round2(sheet.totals.completedAndStored - sheet.totals.retainage);
 }
 
+/** A row billed outside 0…scheduled value (for a credit line: outside scheduled value…0). */
+export function rowProblem(r: { itemNo: string; description: string; scheduledValue: number; completedAndStored: number }): string | null {
+  const name = `Item ${r.itemNo} ${r.description}`;
+  if (r.scheduledValue < 0) {
+    if (r.completedAndStored < r.scheduledValue - 0.005) return `${name} is credited past 100 % (${money(r.completedAndStored)} of ${money(r.scheduledValue)})`;
+    if (r.completedAndStored > 0.005) return `${name} is a credit but billed above zero (${money(r.completedAndStored)})`;
+    return null;
+  }
+  if (r.completedAndStored > r.scheduledValue + 0.005) return `${name} is billed past 100 % (${money(r.completedAndStored)} of ${money(r.scheduledValue)})`;
+  if (r.completedAndStored < -0.005) return `${name} is below zero (${money(r.completedAndStored)})`;
+  return null;
+}
+
 /** What would make the app go out wrong. Any entry blocks submit. */
 export function payAppProblems(sov: SovLine[], sheet: Sheet, contractValue: number): string[] {
   const out: string[] = [];
   for (const r of sheet.rows) {
-    const name = `Item ${r.itemNo} ${r.description}`;
-    if (r.completedAndStored > r.scheduledValue + 0.005) out.push(`${name} is billed past 100 % (${money(r.completedAndStored)} of ${money(r.scheduledValue)})`);
-    if (r.completedAndStored < -0.005) out.push(`${name} is below zero (${money(r.completedAndStored)})`);
+    const p = rowProblem(r);
+    if (p) out.push(p);
   }
   const base = round2(sov.filter(s => s.coItemId == null).reduce((t, s) => t + s.scheduledValue, 0));
   if (Math.abs(base - contractValue) > 0.005) out.push(`Base schedule of values totals ${money(base)} but the original contract is ${money(contractValue)}`);
@@ -166,7 +206,10 @@ export function fillFromProgress(rows: SheetRow[], sequences: Map<number, { name
     const keep = { sovLineId: r.sovLineId, workThisPeriod: r.thisPeriod, storedMaterials: r.storedMaterials };
     if (r.sequenceTaskId == null || r.thisPeriod !== 0) return keep;
     const seq = sequences.get(r.sequenceTaskId);
-    if (!seq) return keep;
+    if (!seq) {
+      notes.push(`Item ${r.itemNo}: its linked sequence no longer exists — link it again on the schedule of values`);
+      return keep;
+    }
     if (seq.percent == null) {
       notes.push(`Item ${r.itemNo}: ${seq.name} has no planned tons, so its progress is unknown`);
       return keep;
@@ -235,9 +278,12 @@ const ANSWERS_FROM_DAYS = 14;
 /**
  * The pay app the PM should be preparing: the earliest billing day not yet answered by a submitted app, from
  * PAY_APP_DUE_LEAD_DAYS before it. Last month's stays listed if missed, once the job has started billing.
+ * `balanceToFinish` is what's left to bill on the current contract after the latest issued app (null: none issued).
  */
-export function payAppDue(x: { today: string; billingDay: number | null; hasSov: boolean; submittedOn: string[] }): { dueOn: string } | null {
+export function payAppDue(x: { today: string; billingDay: number | null; hasSov: boolean; submittedOn: string[]; balanceToFinish?: number | null }): { dueOn: string } | null {
   if (x.billingDay == null || !x.hasSov) return null;
+  // Contract billed out and retainage released: nothing left to bill.
+  if (x.balanceToFinish != null && x.balanceToFinish <= 0.005) return null;
   const day = Math.min(BILLING_DAY_MAX, Math.max(1, Math.round(x.billingDay)));
   const t = new Date(`${x.today}T00:00:00Z`);
   const answered = (dueOn: string) => x.submittedOn.some(s => s >= plusDays(dueOn, -ANSWERS_FROM_DAYS));
@@ -289,7 +335,47 @@ export function linesOnIssuedApps(apps: PriorApp[]): Set<number> {
 export function sovChangeBlocker(line: { id: number; itemNo: string; scheduledValue: number | null }, billed: Map<number, number>, onIssued: Set<number> = new Set()): string | null {
   if (line.scheduledValue == null && onIssued.has(line.id)) return `Item ${line.itemNo} is on an issued pay app — it can't be removed`;
   const b = billed.get(line.id) ?? 0;
-  if (!(b > 0)) return null;
+  if (Math.abs(b) <= 0.005) return null;
   if (line.scheduledValue == null) return `Item ${line.itemNo} is already billed ${money(b)} — it can't be removed`;
+  if (b < 0) return line.scheduledValue - 0.005 > b ? `Item ${line.itemNo} is already credited ${money(b)} — the credit can't be less than that` : null;
   return line.scheduledValue + 0.005 < b ? `Item ${line.itemNo} is already billed ${money(b)} — its value can't go below that` : null;
+}
+
+/** Schedule-of-values lines as typed: only a change order can be a credit, and each change order goes on once. */
+export function sovInputProblems(lines: { itemNo: string; scheduledValue: number; coItemId?: number | null }[]): string[] {
+  const out: string[] = [];
+  const seen = new Map<number, string>();
+  for (const l of lines) {
+    if (l.coItemId == null && l.scheduledValue < 0) out.push(`Item ${l.itemNo} can't be negative — only a change order line can be a credit`);
+    if (l.coItemId != null) {
+      const first = seen.get(l.coItemId);
+      if (first != null) out.push(`Change order ${first} is on the schedule of values twice`);
+      else seen.set(l.coItemId, l.itemNo);
+    }
+  }
+  return out;
+}
+
+/** A draft's period has to end after the app before it. */
+export function periodBlocker(periodTo: string, previous: { number: number; periodTo: string } | null): string | null {
+  return previous && periodTo <= previous.periodTo ? `The period must end after ${payAppLabel(previous.number)} (${previous.periodTo})` : null;
+}
+
+/**
+ * Status after recording the total received on an issued app. A credit app (negative due) is settled with a
+ * negative amount. A correction below paid in full goes back to approved only if it was approved.
+ */
+export function paymentOutcome(x: { due: number; paidAmount: number; status: string; approvedOn: string | null }): { status: PayAppStatus } | { error: string } {
+  const open: PayAppStatus = x.status === "paid" || !isPayAppStatus(x.status) ? (x.approvedOn ? "approved" : "submitted") : x.status;
+  let full: boolean;
+  if (x.due < -0.005) {
+    if (x.paidAmount > 0.005) return { error: `This app is a credit of ${money(x.due)} — record what was credited as a negative amount` };
+    if (x.paidAmount < x.due - 0.005) return { error: `That's more than the ${money(x.due)} credit` };
+    full = x.paidAmount <= x.due + 0.005;
+  } else {
+    if (x.paidAmount < -0.005) return { error: "A payment can't be negative" };
+    if (x.paidAmount > x.due + 0.005) return { error: `That's more than the ${money(x.due)} due` };
+    full = x.paidAmount >= x.due - 0.005;
+  }
+  return { status: full ? "paid" : open };
 }
